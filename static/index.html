@@ -66,9 +66,9 @@ textarea { resize: vertical; min-height: 80px; }
 /* ── Privacy pills ────────────────────────────────────────────────────────── */
 .vis-group { display: flex; gap: .3rem; }
 .vis-btn { font-size: .75rem; padding: .2rem .6rem; border-radius: 20px; border: 1px solid var(--border); background: var(--bg3); color: var(--muted); cursor: pointer; transition: .15s; white-space: nowrap; }
-.vis-btn.active-public   { background: rgba(52,211,153,.15); border-color: var(--green); color: var(--green); }
+.vis-btn.active-public       { background: rgba(52,211,153,.15); border-color: var(--green); color: var(--green); }
 .vis-btn.active-matches-only { background: rgba(124,106,247,.15); border-color: var(--accent); color: var(--accent2); }
-.vis-btn.active-private  { background: rgba(248,113,113,.12); border-color: var(--red); color: var(--red); }
+.vis-btn.active-private      { background: rgba(248,113,113,.12); border-color: var(--red); color: var(--red); }
 
 /* ── Avatar ───────────────────────────────────────────────────────────────── */
 .avatar { width: 48px; height: 48px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 1.1rem; flex-shrink: 0; }
@@ -83,6 +83,8 @@ textarea { resize: vertical; min-height: 80px; }
 .source-badges { display: flex; gap: .3rem; flex-wrap: wrap; margin-top: .3rem; }
 .badge { font-size: .7rem; padding: .15rem .5rem; border-radius: 20px; background: var(--bg3); border: 1px solid var(--border); color: var(--muted); }
 .badge.connected { border-color: var(--green); color: var(--green); background: rgba(52,211,153,.08); }
+.lock-icon { font-size: .9rem; color: var(--muted); flex-shrink: 0; }
+.lock-icon.owned { color: var(--green); }
 
 /* ── Match cards ──────────────────────────────────────────────────────────── */
 .match-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 1rem; }
@@ -101,6 +103,18 @@ textarea { resize: vertical; min-height: 80px; }
 .status-ok { color: var(--green); }
 .status-err { color: var(--red); }
 .url-cell { font-family: monospace; font-size: .75rem; color: var(--accent2); }
+
+/* ── Modal ────────────────────────────────────────────────────────────────── */
+.modal-backdrop { position: fixed; inset: 0; background: rgba(0,0,0,.7); display: flex; align-items: center; justify-content: center; z-index: 100; padding: 1rem; }
+.modal { background: var(--bg2); border: 1px solid var(--border); border-radius: var(--radius); padding: 1.5rem; max-width: 480px; width: 100%; }
+.modal h3 { font-size: 1rem; font-weight: 700; margin-bottom: .75rem; color: var(--accent2); }
+.modal p { font-size: .88rem; color: var(--muted); margin-bottom: 1rem; line-height: 1.6; }
+.token-display { font-family: monospace; font-size: .8rem; background: var(--bg3); border: 1px solid var(--border); border-radius: 6px; padding: .6rem .8rem; word-break: break-all; color: var(--green); letter-spacing: .03em; margin-bottom: 1rem; cursor: pointer; position: relative; }
+.token-display::after { content: 'click to copy'; position: absolute; top: .3rem; right: .5rem; font-size: .65rem; color: var(--muted); font-family: system-ui; }
+.token-display.copied::after { content: 'copied ✓'; color: var(--green); }
+.modal-actions { display: flex; gap: .5rem; justify-content: flex-end; }
+.token-entry { background: var(--bg3); border: 1px solid var(--border); border-radius: 6px; color: var(--text); padding: .5rem .75rem; font-size: .9rem; width: 100%; font-family: monospace; outline: none; margin-bottom: .75rem; }
+.token-entry:focus { border-color: var(--accent); }
 
 /* ── Misc ─────────────────────────────────────────────────────────────────── */
 .section-header { display: flex; align-items: center; gap: 1rem; margin-bottom: 1rem; }
@@ -122,6 +136,7 @@ textarea { resize: vertical; min-height: 80px; }
 .privacy-label small { display: block; font-size: .75rem; color: var(--muted); }
 .info-box { background: rgba(124,106,247,.08); border: 1px solid rgba(124,106,247,.25); border-radius: 8px; padding: .75rem 1rem; font-size: .83rem; color: var(--accent2); line-height: 1.6; margin-bottom: 1rem; }
 .info-box a { color: var(--accent2); }
+.warn-box { background: rgba(251,191,36,.08); border: 1px solid rgba(251,191,36,.3); border-radius: 8px; padding: .75rem 1rem; font-size: .83rem; color: var(--yellow); line-height: 1.6; margin-bottom: 1rem; }
 </style>
 </head>
 <body>
@@ -137,14 +152,26 @@ textarea { resize: vertical; min-height: 80px; }
   <main id="main"></main>
 </div>
 <div class="toast" id="toast"></div>
+<div id="modal-root"></div>
 
 <script>
+// ── Token store ───────────────────────────────────────────────────────────────
+// Tokens are stored in localStorage as musictwin_token_<id>.
+// They never leave the browser except as X-Claim-Token headers on mutations.
+const tokens = {
+  key: id => `musictwin_token_${id}`,
+  get: id => localStorage.getItem(tokens.key(id)) || '',
+  set: (id, tok) => localStorage.setItem(tokens.key(id), tok),
+  forget: id => localStorage.removeItem(tokens.key(id)),
+  has: id => !!localStorage.getItem(tokens.key(id)),
+};
+
 // ── State ─────────────────────────────────────────────────────────────────────
 const state = {
   view: 'discover',
   profiles: [],
   matches: [],
-  editingProfile: null,   // full Profile object being edited
+  editingProfile: null,
   newProfile: false,
 };
 
@@ -154,9 +181,13 @@ const AVATAR_COLORS = [
 ];
 
 // ── API ───────────────────────────────────────────────────────────────────────
-async function api(method, path, body) {
+// Pass profileId to include the stored claim token on mutations.
+async function api(method, path, body, profileId) {
   const opts = { method, headers: { 'Content-Type': 'application/json' } };
   if (body !== undefined) opts.body = JSON.stringify(body);
+  if (profileId && tokens.has(profileId)) {
+    opts.headers['X-Claim-Token'] = tokens.get(profileId);
+  }
   const r = await fetch(path, opts);
   if (r.status === 204) return null;
   const json = await r.json();
@@ -171,7 +202,107 @@ function toast(msg, type = 'ok') {
   el.textContent = msg;
   el.className = `toast show ${type}`;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => el.classList.remove('show'), 3000);
+  toastTimer = setTimeout(() => el.classList.remove('show'), 3500);
+}
+
+// ── Modals ────────────────────────────────────────────────────────────────────
+function showModal(html) {
+  const root = document.getElementById('modal-root');
+  root.innerHTML = `<div class="modal-backdrop" id="modal-backdrop">${html}</div>`;
+  root.querySelector('.modal-backdrop').addEventListener('click', e => {
+    if (e.target === e.currentTarget) closeModal();
+  });
+}
+function closeModal() {
+  document.getElementById('modal-root').innerHTML = '';
+}
+
+// Show the token exactly once after creation — with copy button and clear warning.
+function showNewTokenModal(handle, token) {
+  showModal(`
+  <div class="modal">
+    <h3>🔑 Your claim token for @${esc(handle)}</h3>
+    <p>This token is your proof of ownership. <strong>It will never be shown again.</strong>
+    Save it somewhere safe — you need it to edit or delete this profile.</p>
+    <div class="token-display" id="token-copy">${esc(token)}</div>
+    <div class="warn-box">
+      ⚠️ If you lose this token, you cannot edit or delete the profile.
+      There is no recovery — this is intentional.
+    </div>
+    <div class="modal-actions">
+      <button class="btn btn-primary" id="btn-token-done">I've saved it</button>
+    </div>
+  </div>`);
+  document.getElementById('token-copy').addEventListener('click', () => {
+    navigator.clipboard.writeText(token).then(() => {
+      document.getElementById('token-copy').classList.add('copied');
+    });
+  });
+  document.getElementById('btn-token-done').addEventListener('click', closeModal);
+}
+
+// Prompt for a token when trying to edit a profile we don't own.
+function showTokenPrompt(profileId, handle, onSuccess) {
+  showModal(`
+  <div class="modal">
+    <h3>🔒 Enter your token for @${esc(handle)}</h3>
+    <p>You don't have a saved token for this profile in this browser.
+    Paste your claim token to edit it.</p>
+    <input type="password" class="token-entry" id="token-input"
+      placeholder="64-character hex token" autocomplete="off">
+    <div class="modal-actions">
+      <button class="btn btn-ghost" id="btn-tok-cancel">Cancel</button>
+      <button class="btn btn-primary" id="btn-tok-submit">Unlock</button>
+    </div>
+  </div>`);
+  document.getElementById('token-input').focus();
+  document.getElementById('btn-tok-cancel').addEventListener('click', closeModal);
+  const submit = async () => {
+    const tok = document.getElementById('token-input').value.trim();
+    if (!tok) return;
+    // Verify by attempting a no-op GET with the token (we probe via a benign PUT
+    // that sets the same data — but simpler: just store it and try; the editor
+    // will show a 401 toast if it's wrong on first save).
+    tokens.set(profileId, tok);
+    closeModal();
+    onSuccess();
+  };
+  document.getElementById('btn-tok-submit').addEventListener('click', submit);
+  document.getElementById('token-input').addEventListener('keydown', e => {
+    if (e.key === 'Enter') submit();
+  });
+}
+
+// Show the stored token from localStorage (for existing profiles you own).
+function showMyTokenModal(profileId, handle) {
+  const tok = tokens.get(profileId);
+  if (!tok) {
+    toast('No token stored in this browser for this profile', 'err');
+    return;
+  }
+  showModal(`
+  <div class="modal">
+    <h3>🔑 Claim token for @${esc(handle)}</h3>
+    <p>This is the token stored in your browser for this profile.</p>
+    <div class="token-display" id="token-copy">${esc(tok)}</div>
+    <div class="modal-actions">
+      <button class="btn btn-danger" id="btn-tok-forget">Forget token</button>
+      <button class="btn btn-ghost" id="btn-tok-close">Close</button>
+    </div>
+  </div>`);
+  document.getElementById('token-copy').addEventListener('click', () => {
+    navigator.clipboard.writeText(tok).then(() => {
+      document.getElementById('token-copy').classList.add('copied');
+    });
+  });
+  document.getElementById('btn-tok-forget').addEventListener('click', () => {
+    if (!confirm(`Forget token for @${handle}? You won't be able to edit this profile from this browser.`)) return;
+    tokens.forget(profileId);
+    closeModal();
+    render();
+    toast('Token forgotten');
+  });
+  document.getElementById('btn-tok-close').addEventListener('click', closeModal);
 }
 
 // ── Router ────────────────────────────────────────────────────────────────────
@@ -241,21 +372,13 @@ function renderDiscover() {
 }
 
 function bindDiscover() {
-  document.getElementById('btn-new-profile')?.addEventListener('click', () => {
-    state.newProfile = true;
-    state.editingProfile = blankProfile();
-    render();
-  });
-  document.querySelectorAll('.profile-item[data-id]').forEach(el => {
-    el.addEventListener('click', () => {
-      const p = state.profiles.find(p => p.id === +el.dataset.id);
-      if (p) openProfileEditor(p);
-    });
-  });
+  bindNewProfile();
+  bindProfileItems();
 }
 
 function renderProfileItem(p) {
   const initials = (p.display_name || p.handle).slice(0, 2).toUpperCase();
+  const owned = tokens.has(p.id);
   const sources = [
     p.lastfm_user && 'Last.fm',
     p.lb_user     && 'ListenBrainz',
@@ -272,7 +395,10 @@ function renderProfileItem(p) {
         ${sources.length ? sources.map(s => `<span class="badge connected">${s}</span>`).join('') : '<span class="badge">no sources</span>'}
       </div>
     </div>
-    <span class="btn btn-ghost btn-sm">Edit →</span>
+    <span class="lock-icon ${owned ? 'owned' : ''}" title="${owned ? 'You own this profile' : 'Not your profile (enter token to edit)'}">
+      ${owned ? '🔑' : '🔒'}
+    </span>
+    <span class="btn btn-ghost btn-sm">${owned ? 'Edit →' : 'View →'}</span>
   </div>`;
 }
 
@@ -290,15 +416,30 @@ function renderProfiles() {
 }
 
 function bindProfiles() {
+  bindNewProfile();
+  bindProfileItems();
+}
+
+function bindNewProfile() {
   document.getElementById('btn-new-profile')?.addEventListener('click', () => {
     state.newProfile = true;
     state.editingProfile = blankProfile();
     render();
   });
+}
+
+function bindProfileItems() {
   document.querySelectorAll('.profile-item[data-id]').forEach(el => {
     el.addEventListener('click', () => {
-      const p = state.profiles.find(p => p.id === +el.dataset.id);
-      if (p) openProfileEditor(p);
+      const id = +el.dataset.id;
+      const p = state.profiles.find(p => p.id === id);
+      if (!p) return;
+      if (tokens.has(id)) {
+        openProfileEditor(p);
+      } else {
+        // Not owned: offer token prompt, then open editor on success.
+        showTokenPrompt(id, p.handle, () => openProfileEditor(p));
+      }
     });
   });
 }
@@ -346,17 +487,12 @@ function blankProfile() {
     avatar_color: '#6366f1',
     lastfm_user: '', lb_user: '', jf_user: '', jf_user_id: '', nd_user: '',
     privacy: {
-      profile_visible: 'public',
-      show_display_name: 'public',
-      show_bio: 'public',
-      show_location: 'matches-only',
-      show_lastfm_taste: 'matches-only',
-      show_lb_taste: 'matches-only',
-      show_jf_taste: 'matches-only',
-      show_nd_taste: 'matches-only',
-      show_manual_taste: 'matches-only',
-      show_play_counts: 'matches-only',
-      allow_leaderboard: true,
+      profile_visible: 'public', show_display_name: 'public',
+      show_bio: 'public', show_location: 'matches-only',
+      show_lastfm_taste: 'matches-only', show_lb_taste: 'matches-only',
+      show_jf_taste: 'matches-only', show_nd_taste: 'matches-only',
+      show_manual_taste: 'matches-only', show_play_counts: 'matches-only',
+      allow_leaderboard: true, fed_visibility: 'private',
     },
     _config: { jf_base_url: '', jf_api_key: '', nd_base_url: '', nd_username: '', nd_password: '' },
     _fetchlogs: [],
@@ -366,7 +502,6 @@ function blankProfile() {
 async function openProfileEditor(p) {
   state.editingProfile = { ...p, _config: null, _fetchlogs: [] };
   render();
-  // load server config and fetch logs in background
   try {
     const cfg = await api('GET', `/api/profiles/${p.id}/config`);
     state.editingProfile._config = cfg;
@@ -382,6 +517,7 @@ async function openProfileEditor(p) {
 function renderProfileEditor() {
   const p = state.editingProfile;
   const isNew = !p.id;
+  const owned = isNew || tokens.has(p.id);
   const initials = (p.display_name || p.handle || '?').slice(0, 2).toUpperCase();
   const cfg = p._config || {};
   const logs = p._fetchlogs || [];
@@ -389,9 +525,15 @@ function renderProfileEditor() {
   return `
   <div class="section-header">
     <button class="btn btn-ghost btn-sm" id="btn-back">← Back</button>
-    <h2>${isNew ? 'New profile' : 'Edit profile'}</h2>
-    ${!isNew ? `<button class="btn btn-danger btn-sm" id="btn-delete">Delete</button>` : ''}
+    <h2>${isNew ? 'New profile' : (owned ? 'Edit profile' : 'View profile')}</h2>
+    <div style="display:flex;gap:.5rem">
+      ${!isNew && owned ? `<button class="btn btn-ghost btn-sm" id="btn-mytoken">🔑 My token</button>` : ''}
+      ${!isNew && owned ? `<button class="btn btn-danger btn-sm" id="btn-delete">Delete</button>` : ''}
+      ${!isNew && !owned ? `<button class="btn btn-ghost btn-sm" id="btn-unlock">🔒 Enter token</button>` : ''}
+    </div>
   </div>
+
+  ${!owned ? `<div class="warn-box">🔒 You don't have the token for this profile in this browser. You can view it, but not edit it.</div>` : ''}
 
   <!-- Personal info -->
   <div class="card">
@@ -409,8 +551,8 @@ function renderProfileEditor() {
         <div class="form-row">
           <div>
             <label>Handle <span style="color:var(--red)">*</span></label>
-            <input type="text" id="f-handle" value="${esc(p.handle)}" placeholder="unique_name" required>
-            <div class="hint">Unique. Used in matching. Lowercase letters, numbers, underscores.</div>
+            <input type="text" id="f-handle" value="${esc(p.handle)}" placeholder="unique_name" ?disabled="${!owned}">
+            <div class="hint">Unique. Used in matching.</div>
           </div>
           <div>
             <label>Display name</label>
@@ -436,12 +578,10 @@ function renderProfileEditor() {
   <!-- Sources -->
   <div class="card">
     <div class="card-title">🎵 Music sources</div>
-
     <div class="info-box">
       Every fetch is logged in the <strong>Fetch log</strong> below — you can see the full URL
-      (passwords are replaced with <code>***</code>, API keys are sent in HTTP headers and never logged).
+      (passwords are replaced with <code>***</code>, API keys sent in HTTP headers and never logged).
     </div>
-
     <div class="form-row">
       <div>
         <label>Last.fm username</label>
@@ -454,16 +594,12 @@ function renderProfileEditor() {
         <div class="hint">Public API. Fetches top 50 artists (all time).</div>
       </div>
     </div>
-
     <hr class="divider">
     <div style="font-size:.85rem; font-weight:600; color:var(--muted); margin-bottom:.75rem">Jellyfin</div>
-
     <div class="info-box">
       <strong>No plugin required.</strong> Uses <code>GET /Artists?sortBy=PlayCount</code> with your user ID and an API key.
-      The API key is sent in the <code>X-Emby-Authorization</code> HTTP header and is <strong>never written to the fetch log</strong>
-      — only the URL (without the key) is logged.
+      The key is sent in <code>X-Emby-Authorization</code> and is <strong>never written to the fetch log</strong>.
     </div>
-
     <div class="form-row triple">
       <div>
         <label>Jellyfin base URL</label>
@@ -472,7 +608,7 @@ function renderProfileEditor() {
       <div>
         <label>Jellyfin user ID</label>
         <input type="text" id="f-jf-userid" value="${esc(p.jf_user_id || '')}" placeholder="UUID from Admin → Users">
-        <div class="hint">Admin → Users → click user → copy the ID from the URL.</div>
+        <div class="hint">Admin → Users → click user → copy from URL.</div>
       </div>
       <div>
         <label>API key</label>
@@ -482,21 +618,16 @@ function renderProfileEditor() {
     </div>
     <div class="form-row single">
       <div>
-        <label>Jellyfin display username <span style="color:var(--muted); font-weight:400">(optional, shown to matches)</span></label>
+        <label>Jellyfin display username <span style="color:var(--muted); font-weight:400">(optional)</span></label>
         <input type="text" id="f-jf-user" value="${esc(p.jf_user || '')}" placeholder="YourJellyfinUsername">
       </div>
     </div>
-
     <hr class="divider">
     <div style="font-size:.85rem; font-weight:600; color:var(--muted); margin-bottom:.75rem">Navidrome / OpenSubsonic</div>
-
     <div class="info-box">
-      Uses <code>getAlbumList2?type=frequent</code> (most-played albums) and
-      <code>getArtistInfo2</code> per artist to resolve MusicBrainz IDs.
-      Credentials are <strong>MD5-hashed with a random salt</strong> per the Subsonic spec before being sent —
-      your plaintext password is never transmitted or logged.
+      Uses <code>getAlbumList2?type=frequent</code> and <code>getArtistInfo2</code> per artist.
+      Credentials are <strong>MD5-hashed with a random salt</strong> per the Subsonic spec — plaintext never transmitted or logged.
     </div>
-
     <div class="form-row triple">
       <div>
         <label>Navidrome base URL</label>
@@ -518,37 +649,36 @@ function renderProfileEditor() {
   <div class="card">
     <div class="card-title">🔒 Privacy settings</div>
     <p style="font-size:.83rem; color:var(--muted); margin-bottom:1rem">
-      Control what others on this instance can see. <strong>private</strong> means never shown to others
-      but still used for matching. <strong>matches-only</strong> means only your confirmed matches see it.
+      <strong>private</strong> means never shown to others but still used for matching.
+      <strong>matches-only</strong> means only your confirmed matches see it.
     </p>
     <div class="privacy-grid" id="privacy-grid">
-      ${renderPrivacyRow('profile_visible',  'Profile visibility', 'Whether your profile appears in discovery at all', p.privacy)}
-      ${renderPrivacyRow('show_display_name','Display name',       'Show your display name to others',                p.privacy)}
-      ${renderPrivacyRow('show_bio',         'Bio',                'Show your bio text',                              p.privacy)}
-      ${renderPrivacyRow('show_location',    'Location',           'Show your location field',                        p.privacy)}
-      ${renderPrivacyRow('show_lastfm_taste','Last.fm source label','Show "via Last.fm" on shared artists',           p.privacy)}
-      ${renderPrivacyRow('show_lb_taste',    'ListenBrainz source label', 'Show "via ListenBrainz" on shared artists', p.privacy)}
-      ${renderPrivacyRow('show_jf_taste',    'Jellyfin source label','Show "via Jellyfin" on shared artists',         p.privacy)}
-      ${renderPrivacyRow('show_nd_taste',    'Navidrome source label','Show "via Navidrome" on shared artists',       p.privacy)}
-      ${renderPrivacyRow('show_play_counts', 'Play counts',         'Show play counts alongside shared artists',      p.privacy)}
+      ${renderPrivacyRow('profile_visible',  'Profile visibility',      'Whether your profile appears in discovery at all', p.privacy)}
+      ${renderPrivacyRow('show_display_name','Display name',            'Show your display name to others',                 p.privacy)}
+      ${renderPrivacyRow('show_bio',         'Bio',                     'Show your bio text',                               p.privacy)}
+      ${renderPrivacyRow('show_location',    'Location',                'Show your location field',                         p.privacy)}
+      ${renderPrivacyRow('show_lastfm_taste','Last.fm source label',    'Show "via Last.fm" on shared artists',             p.privacy)}
+      ${renderPrivacyRow('show_lb_taste',    'ListenBrainz source label','Show "via ListenBrainz" on shared artists',       p.privacy)}
+      ${renderPrivacyRow('show_jf_taste',    'Jellyfin source label',   'Show "via Jellyfin" on shared artists',            p.privacy)}
+      ${renderPrivacyRow('show_nd_taste',    'Navidrome source label',  'Show "via Navidrome" on shared artists',           p.privacy)}
+      ${renderPrivacyRow('show_play_counts', 'Play counts',             'Show play counts alongside shared artists',        p.privacy)}
       <div class="privacy-row">
-        <div class="privacy-label">
-          Leaderboard
-          <small>Appear in the global top-matches leaderboard</small>
-        </div>
+        <div class="privacy-label">Leaderboard<small>Appear in the global top-matches leaderboard</small></div>
         <label style="display:flex; align-items:center; gap:.4rem; cursor:pointer">
           <input type="checkbox" id="priv-leaderboard" ${(p.privacy?.allow_leaderboard !== false) ? 'checked' : ''}>
           <span style="font-size:.8rem">Allow</span>
         </label>
       </div>
+      ${renderPrivacyRow('fed_visibility', 'Federation', 'Share this profile\'s taste vector with the federated network (opt-in)', p.privacy, ['public','private'])}
     </div>
   </div>
 
   <!-- Actions -->
+  ${owned ? `
   <div style="display:flex; gap:.75rem; flex-wrap:wrap; margin-bottom:1.5rem">
     <button class="btn btn-primary" id="btn-save">💾 Save</button>
     ${!isNew ? `<button class="btn btn-ghost" id="btn-sync">🔄 Sync all sources</button>` : ''}
-  </div>
+  </div>` : ''}
 
   <!-- Fetch log -->
   ${!isNew ? `
@@ -557,9 +687,7 @@ function renderProfileEditor() {
     ${logs.length === 0 ? `<p class="empty" style="padding:1rem">No requests yet. Sync to see activity.</p>` : `
     <div style="overflow-x:auto">
       <table class="log-table">
-        <thead><tr>
-          <th>Time</th><th>Source</th><th>Status</th><th>URL</th><th>Error</th>
-        </tr></thead>
+        <thead><tr><th>Time</th><th>Source</th><th>Status</th><th>URL</th><th>Error</th></tr></thead>
         <tbody>
           ${logs.map(l => `
           <tr>
@@ -575,13 +703,14 @@ function renderProfileEditor() {
   </div>` : ''}`;
 }
 
-function renderPrivacyRow(key, label, hint, privacy) {
-  const val = (privacy && privacy[key]) || 'matches-only';
+function renderPrivacyRow(key, label, hint, privacy, values) {
+  const opts = values || ['public','matches-only','private'];
+  const val = (privacy && privacy[key]) || opts[opts.length - 1];
   return `
   <div class="privacy-row">
     <div class="privacy-label">${label}<small>${hint}</small></div>
     <div class="vis-group" data-priv-key="${key}">
-      ${['public','matches-only','private'].map(v => `
+      ${opts.map(v => `
         <button class="vis-btn${val === v ? ' active-'+v : ''}" data-val="${v}">
           ${v === 'public' ? '🌐 public' : v === 'matches-only' ? '🔗 matches' : '🔒 private'}
         </button>`).join('')}
@@ -591,12 +720,21 @@ function renderPrivacyRow(key, label, hint, privacy) {
 
 function bindProfileEditor() {
   const p = state.editingProfile;
+  const isNew = !p.id;
+  const owned = isNew || tokens.has(p.id);
 
-  // Back
   document.getElementById('btn-back')?.addEventListener('click', () => {
     state.editingProfile = null;
     state.newProfile = false;
     render();
+  });
+
+  document.getElementById('btn-mytoken')?.addEventListener('click', () => {
+    showMyTokenModal(p.id, p.handle);
+  });
+
+  document.getElementById('btn-unlock')?.addEventListener('click', () => {
+    showTokenPrompt(p.id, p.handle, () => openProfileEditor(p));
   });
 
   // Avatar color swatches
@@ -606,13 +744,11 @@ function bindProfileEditor() {
     p.avatar_color = sw.dataset.color;
     document.querySelectorAll('.color-swatch').forEach(s => s.classList.toggle('selected', s.dataset.color === p.avatar_color));
     document.getElementById('avatar-preview').style.background = p.avatar_color;
-    // Update initials too
     const h = document.getElementById('f-handle')?.value || '';
     const dn = document.getElementById('f-displayname')?.value || '';
     document.getElementById('avatar-preview').textContent = (dn || h || '?').slice(0, 2).toUpperCase();
   });
 
-  // Live initials update
   ['f-handle','f-displayname'].forEach(id => {
     document.getElementById(id)?.addEventListener('input', () => {
       const dn = document.getElementById('f-displayname').value;
@@ -636,13 +772,15 @@ function bindProfileEditor() {
     });
   });
 
+  if (!owned) return; // view-only: no save/sync/delete bindings
+
   // Save
   document.getElementById('btn-save')?.addEventListener('click', async () => {
     const btn = document.getElementById('btn-save');
     btn.disabled = true;
     btn.innerHTML = '<span class="spinner"></span> Saving…';
     try {
-      await saveProfile();
+      const saved = await saveProfile();
       toast('Profile saved ✓');
       await loadAll();
       state.editingProfile = null;
@@ -661,7 +799,7 @@ function bindProfileEditor() {
     btn.disabled = true;
     btn.innerHTML = '<span class="spinner"></span> Syncing…';
     try {
-      const res = await api('POST', `/api/profiles/${p.id}/sync`);
+      const res = await api('POST', `/api/profiles/${p.id}/sync`, undefined, p.id);
       const results = res.results || [];
       const ok = results.filter(r => !r.error).map(r => `${r.source}: ${r.count} artists`).join(', ');
       const errs = results.filter(r => r.error).map(r => `${r.source}: ${r.error}`).join('; ');
@@ -680,7 +818,8 @@ function bindProfileEditor() {
   document.getElementById('btn-delete')?.addEventListener('click', async () => {
     if (!confirm(`Delete profile @${p.handle}? This cannot be undone.`)) return;
     try {
-      await api('DELETE', `/api/profiles/${p.id}`);
+      await api('DELETE', `/api/profiles/${p.id}`, undefined, p.id);
+      tokens.forget(p.id);
       toast('Profile deleted');
       await loadAll();
       state.editingProfile = null;
@@ -704,7 +843,7 @@ async function saveProfile() {
 
   if (!handle) throw new Error('Handle is required');
 
-  const privacy = p.privacy || {};
+  const privacy = { ...(p.privacy || {}) };
   privacy.allow_leaderboard = document.getElementById('priv-leaderboard')?.checked !== false;
 
   const profileBody = {
@@ -717,23 +856,32 @@ async function saveProfile() {
 
   let saved;
   if (!p.id) {
-    saved = await api('POST', '/api/profiles', { handle });
-    await api('PUT', `/api/profiles/${saved.id}`, profileBody);
-    saved = await api('GET', `/api/profiles/${saved.id}`);
+    // New profile: POST returns {profile, token, notice}
+    const res = await api('POST', '/api/profiles', { handle });
+    const newId = res.profile.id;
+    tokens.set(newId, res.token);         // store token immediately
+    showNewTokenModal(handle, res.token); // show it once
+    // Now PUT the full profile body with the token we just stored
+    await api('PUT', `/api/profiles/${newId}`, profileBody, newId);
+    await api('PUT', `/api/profiles/${newId}/config`, {
+      jf_base_url: document.getElementById('f-jf-url').value.trim(),
+      jf_api_key:  document.getElementById('f-jf-key').value,
+      nd_base_url: document.getElementById('f-nd-url').value.trim(),
+      nd_username: ndUser,
+      nd_password: document.getElementById('f-nd-pass').value,
+    }, newId);
+    saved = await api('GET', `/api/profiles/${newId}`);
   } else {
-    await api('PUT', `/api/profiles/${p.id}`, profileBody);
+    await api('PUT', `/api/profiles/${p.id}`, profileBody, p.id);
+    await api('PUT', `/api/profiles/${p.id}/config`, {
+      jf_base_url: document.getElementById('f-jf-url').value.trim(),
+      jf_api_key:  document.getElementById('f-jf-key').value,
+      nd_base_url: document.getElementById('f-nd-url').value.trim(),
+      nd_username: ndUser,
+      nd_password: document.getElementById('f-nd-pass').value,
+    }, p.id);
     saved = await api('GET', `/api/profiles/${p.id}`);
   }
-
-  // Save server config
-  const cfgBody = {
-    jf_base_url: document.getElementById('f-jf-url').value.trim(),
-    jf_api_key:  document.getElementById('f-jf-key').value,
-    nd_base_url: document.getElementById('f-nd-url').value.trim(),
-    nd_username: ndUser,
-    nd_password: document.getElementById('f-nd-pass').value,
-  };
-  await api('PUT', `/api/profiles/${saved.id}/config`, cfgBody);
 
   state.editingProfile = { ...saved, _config: null, _fetchlogs: [] };
   return saved;
@@ -753,7 +901,6 @@ async function loadAll() {
 function esc(s) {
   return String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
 }
-
 function fmtTime(iso) {
   if (!iso) return '—';
   const d = new Date(iso);
