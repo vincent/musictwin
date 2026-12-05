@@ -28,6 +28,7 @@ func (s *Store) migrate() error {
 		CREATE TABLE IF NOT EXISTS profiles (
 			id               INTEGER PRIMARY KEY AUTOINCREMENT,
 			handle           TEXT NOT NULL UNIQUE,
+			token_hash       TEXT NOT NULL DEFAULT '',  -- SHA-256 of the claim token; never plaintext
 			display_name     TEXT NOT NULL DEFAULT '',
 			bio              TEXT NOT NULL DEFAULT '',
 			location         TEXT NOT NULL DEFAULT '',
@@ -161,9 +162,9 @@ func (s *Store) migrate() error {
 
 // ── Profiles ──────────────────────────────────────────────────────────────────
 
-func (s *Store) CreateProfile(handle string) (*Profile, error) {
+func (s *Store) CreateProfile(handle, tokenHash string) (*Profile, error) {
 	p := &Profile{Handle: handle, Privacy: DefaultPrivacy()}
-	res, err := s.db.Exec(`INSERT INTO profiles (handle) VALUES (?)`, handle)
+	res, err := s.db.Exec(`INSERT INTO profiles (handle, token_hash) VALUES (?,?)`, handle, tokenHash)
 	if err != nil {
 		return nil, err
 	}
@@ -262,6 +263,20 @@ func (s *Store) UpdateProfile(p *Profile) error {
 func (s *Store) DeleteProfile(id int64) error {
 	_, err := s.db.Exec(`DELETE FROM profiles WHERE id=?`, id)
 	return err
+}
+
+// VerifyToken returns true if the plaintext token matches the stored hash for profileID.
+func (s *Store) VerifyToken(profileID int64, plaintext string) (bool, error) {
+	hash, err := hashToken(plaintext)
+	if err != nil {
+		return false, nil // malformed token — treat as wrong, not error
+	}
+	var stored string
+	err = s.db.QueryRow(`SELECT token_hash FROM profiles WHERE id=?`, profileID).Scan(&stored)
+	if err != nil {
+		return false, err
+	}
+	return stored != "" && stored == hash, nil
 }
 
 // ── Server configs ────────────────────────────────────────────────────────────

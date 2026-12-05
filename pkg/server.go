@@ -116,6 +116,41 @@ func (s *Server) Listen(addr string) error {
 	}
 }
 
+// ── Auth helpers ──────────────────────────────────────────────────────────────
+
+// claimToken extracts the token from Authorization: Bearer <token>
+// or the X-Claim-Token header.
+func claimToken(r *http.Request) string {
+	if t := r.Header.Get("X-Claim-Token"); t != "" {
+		return t
+	}
+	auth := r.Header.Get("Authorization")
+	if strings.HasPrefix(auth, "Bearer ") {
+		return strings.TrimPrefix(auth, "Bearer ")
+	}
+	return ""
+}
+
+// requireToken verifies the claim token for a profile. Returns false and writes
+// 401 if the token is missing or wrong. The caller must return immediately on false.
+func (s *Server) requireToken(w http.ResponseWriter, r *http.Request, profileID int64) bool {
+	tok := claimToken(r)
+	if tok == "" {
+		jsonErr(w, "claim token required (X-Claim-Token or Authorization: Bearer)", 401)
+		return false
+	}
+	ok, err := s.store.VerifyToken(profileID, tok)
+	if err != nil {
+		jsonErr(w, "internal error", 500)
+		return false
+	}
+	if !ok {
+		jsonErr(w, "invalid claim token", 401)
+		return false
+	}
+	return true
+}
+
 // ── helpers ───────────────────────────────────────────────────────────────────
 
 func jsonOK(w http.ResponseWriter, v interface{}) {
@@ -169,13 +204,23 @@ func (s *Server) handleProfiles(w http.ResponseWriter, r *http.Request) {
 			jsonErr(w, "handle required", 400)
 			return
 		}
-		p, err := s.store.CreateProfile(req.Handle)
+		plaintext, tokenHash, err := generateToken()
+		if err != nil {
+			jsonErr(w, "could not generate token", 500)
+			return
+		}
+		p, err := s.store.CreateProfile(req.Handle, tokenHash)
 		if err != nil {
 			jsonErr(w, err.Error(), 500)
 			return
 		}
 		w.WriteHeader(http.StatusCreated)
-		jsonOK(w, p)
+		// Return the plaintext token exactly once — it is never retrievable again.
+		jsonOK(w, map[string]interface{}{
+			"profile": p,
+			"token":   plaintext,
+			"notice":  "Save this token — it will not be shown again. Use it as X-Claim-Token or Authorization: Bearer to edit or delete this profile.",
+		})
 
 	default:
 		http.Error(w, "method not allowed", 405)
@@ -219,6 +264,9 @@ func (s *Server) handleProfileAndSub(w http.ResponseWriter, r *http.Request) {
 		jsonOK(w, p)
 
 	case http.MethodPut:
+		if !s.requireToken(w, r, id) {
+			return
+		}
 		p, err := s.store.GetProfile(id)
 		if err != nil {
 			jsonErr(w, "not found", 404)
@@ -264,6 +312,9 @@ func (s *Server) handleProfileAndSub(w http.ResponseWriter, r *http.Request) {
 		jsonOK(w, updated)
 
 	case http.MethodDelete:
+		if !s.requireToken(w, r, id) {
+			return
+		}
 		if err := s.store.DeleteProfile(id); err != nil {
 			jsonErr(w, err.Error(), 500)
 			return
@@ -297,6 +348,9 @@ func (s *Server) handleTaste(w http.ResponseWriter, r *http.Request, profileID i
 func (s *Server) handleSync(w http.ResponseWriter, r *http.Request, profileID int64) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", 405)
+		return
+	}
+	if !s.requireToken(w, r, profileID) {
 		return
 	}
 
@@ -417,6 +471,9 @@ func (s *Server) handleServerConfig(w http.ResponseWriter, r *http.Request, prof
 		jsonOK(w, safe)
 
 	case http.MethodPut:
+		if !s.requireToken(w, r, profileID) {
+			return
+		}
 		var req ServerConfig
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			jsonErr(w, "bad request", 400)
