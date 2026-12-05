@@ -1,6 +1,9 @@
 package pkg
 
-import "time"
+import (
+	"crypto/ed25519"
+	"time"
+)
 
 // Artist is a normalised artist record keyed by MusicBrainz ID.
 // When MBID is empty the name alone is used as a fallback key.
@@ -80,6 +83,11 @@ type PrivacySettings struct {
 
 	// Whether this profile appears in the global "top matches" leaderboard
 	AllowLeaderboard bool `json:"allow_leaderboard"`
+
+	// Federation opt-in — independent of local visibility settings.
+	// FedPublic: taste vector is shared with the federated network.
+	// FedPrivate: profile is local only, never sent to peers.
+	FedVisibility FedVisibility `json:"fed_visibility"`
 }
 
 // DefaultPrivacy returns a sensible out-of-the-box privacy configuration:
@@ -97,6 +105,7 @@ func DefaultPrivacy() PrivacySettings {
 		ShowManualTaste:   VisMatchesOnly,
 		ShowPlayCounts:    VisMatchesOnly,
 		AllowLeaderboard:  true,
+		FedVisibility:     FedPrivate, // opt-in: not federated until user explicitly enables
 	}
 }
 
@@ -148,3 +157,81 @@ type ServerConfig struct {
 	NDUsername string `json:"nd_username,omitempty"`
 	NDPassword string `json:"nd_password,omitempty"` // MD5-hashed before every request, never logged raw
 }
+
+// ── Federation ────────────────────────────────────────────────────────────────
+
+// Peer is a known remote musictwin instance.
+type Peer struct {
+	ID           int64            `json:"id"`
+	URL          string           `json:"url"`           // canonical https:// base URL
+	PublicKey    ed25519.PublicKey `json:"public_key"`   // Ed25519
+	Name         string           `json:"name"`          // human label set by that instance
+	ProfileCount int              `json:"profile_count"`
+	FirstSeen    time.Time        `json:"first_seen"`
+	LastSeen     time.Time        `json:"last_seen"`
+	Banned       bool             `json:"banned"`
+	BanReason    string           `json:"ban_reason,omitempty"`
+}
+
+// PeerAnnouncement is what an instance broadcasts on the gossip layer.
+// All fields except Signature are included in the signed payload.
+type PeerAnnouncement struct {
+	URL          string `json:"url"`
+	PublicKey    string `json:"public_key"`    // hex-encoded Ed25519 public key
+	Name         string `json:"name"`
+	ProfileCount int    `json:"profile_count"`
+	PowChallenge string `json:"pow_challenge"` // challenge this nonce was solved against
+	PowNonce     string `json:"pow_nonce"`
+	Timestamp    int64  `json:"timestamp"` // Unix seconds — reject if >10 min old
+	Signature    string `json:"signature"` // hex Ed25519 sig over JSON of all other fields
+}
+
+// TasteKey is the minimal shareable unit sent over the federation layer.
+// No play counts, no source label — just the artist identity.
+type TasteKey struct {
+	MBID string `json:"mbid"` // empty if not known
+	Name string `json:"name"`
+}
+
+// RemoteProfile is a taste vector cached from another instance.
+// Evicted after 7 days (TTL) or on tombstone receipt.
+type RemoteProfile struct {
+	ID          int64      `json:"id"`
+	PeerID      int64      `json:"peer_id"`
+	Fingerprint string     `json:"fingerprint"` // opaque stable ID, not reversible to handle
+	TasteKeys   []TasteKey `json:"taste_keys"`
+	FetchedAt   time.Time  `json:"fetched_at"`
+	ExpiresAt   time.Time  `json:"expires_at"` // FetchedAt + 7 days
+	Tombstoned  bool       `json:"tombstoned"`
+}
+
+// Tombstone is a signed deletion notice broadcast when a profile is deleted.
+type Tombstone struct {
+	Fingerprint string `json:"fingerprint"`
+	DeletedAt   int64  `json:"deleted_at"` // Unix seconds
+	Signature   string `json:"signature"`  // signed by the originating instance
+	PublicKey   string `json:"public_key"` // of the originating instance
+}
+
+// FedSettings is the instance-level federation configuration.
+type FedSettings struct {
+	Enabled      bool   `json:"enabled"`       // master switch: join the network at all
+	InstanceName string `json:"instance_name"` // human label shown to peers
+	InstanceURL  string `json:"instance_url"`  // canonical public URL of this instance
+}
+
+// DefaultFedSettings returns federation disabled by default.
+// Admin must explicitly enable it.
+func DefaultFedSettings() FedSettings {
+	return FedSettings{Enabled: false}
+}
+
+// FedVisibility is the per-profile federation opt-in.
+// Independent of the local privacy settings.
+type FedVisibility string
+
+const (
+	FedPublic  FedVisibility = "public"  // share taste vector with the network
+	FedPrivate FedVisibility = "private" // local only, never federated
+)
+

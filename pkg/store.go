@@ -54,6 +54,7 @@ func (s *Store) migrate() error {
 			-- privacy: misc
 			priv_show_play_counts   TEXT NOT NULL DEFAULT 'matches-only',
 			priv_allow_leaderboard  INTEGER NOT NULL DEFAULT 1,
+			priv_fed_visibility     TEXT NOT NULL DEFAULT 'private',
 
 			created_at  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
 			updated_at  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
@@ -107,6 +108,53 @@ func (s *Store) migrate() error {
 			error      TEXT NOT NULL DEFAULT ''
 		);
 		CREATE INDEX IF NOT EXISTS idx_fetchlog_profile ON fetch_logs(profile_id);
+
+		-- ── Federation tables ────────────────────────────────────────────────
+
+		CREATE TABLE IF NOT EXISTS instance_identity (
+			id          INTEGER PRIMARY KEY CHECK (id = 1), -- singleton
+			public_key  BLOB NOT NULL,
+			private_key BLOB NOT NULL
+		);
+
+		CREATE TABLE IF NOT EXISTS fed_settings (
+			id            INTEGER PRIMARY KEY CHECK (id = 1), -- singleton
+			enabled       INTEGER NOT NULL DEFAULT 0,
+			instance_name TEXT NOT NULL DEFAULT '',
+			instance_url  TEXT NOT NULL DEFAULT ''
+		);
+		INSERT OR IGNORE INTO fed_settings (id) VALUES (1);
+
+		CREATE TABLE IF NOT EXISTS peers (
+			id            INTEGER PRIMARY KEY AUTOINCREMENT,
+			url           TEXT NOT NULL UNIQUE,
+			public_key    BLOB NOT NULL,
+			name          TEXT NOT NULL DEFAULT '',
+			profile_count INTEGER NOT NULL DEFAULT 0,
+			first_seen    DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			last_seen     DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			banned        INTEGER NOT NULL DEFAULT 0,
+			ban_reason    TEXT NOT NULL DEFAULT ''
+		);
+
+		CREATE TABLE IF NOT EXISTS remote_profiles (
+			id          INTEGER PRIMARY KEY AUTOINCREMENT,
+			peer_id     INTEGER NOT NULL REFERENCES peers(id) ON DELETE CASCADE,
+			fingerprint TEXT NOT NULL,
+			fetched_at  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			expires_at  DATETIME NOT NULL,
+			tombstoned  INTEGER NOT NULL DEFAULT 0,
+			UNIQUE(peer_id, fingerprint)
+		);
+		CREATE INDEX IF NOT EXISTS idx_remote_peer ON remote_profiles(peer_id);
+		CREATE INDEX IF NOT EXISTS idx_remote_fp   ON remote_profiles(fingerprint);
+
+		CREATE TABLE IF NOT EXISTS remote_taste_keys (
+			remote_profile_id INTEGER NOT NULL REFERENCES remote_profiles(id) ON DELETE CASCADE,
+			mbid              TEXT NOT NULL DEFAULT '',
+			name              TEXT NOT NULL
+		);
+		CREATE INDEX IF NOT EXISTS idx_rtk_profile ON remote_taste_keys(remote_profile_id);
 	`)
 	return err
 }
@@ -134,7 +182,7 @@ const profileCols = `
 	priv_profile_visible, priv_show_display_name, priv_show_bio, priv_show_location,
 	priv_show_lastfm_taste, priv_show_lb_taste, priv_show_jf_taste,
 	priv_show_nd_taste, priv_show_manual_taste,
-	priv_show_play_counts, priv_allow_leaderboard,
+	priv_show_play_counts, priv_allow_leaderboard, priv_fed_visibility,
 	created_at, updated_at`
 
 func scanProfile(row interface {
@@ -148,7 +196,7 @@ func scanProfile(row interface {
 		&p.Privacy.ProfileVisible, &p.Privacy.ShowDisplayName, &p.Privacy.ShowBio, &p.Privacy.ShowLocation,
 		&p.Privacy.ShowLastFMTaste, &p.Privacy.ShowLBTaste, &p.Privacy.ShowJFTaste,
 		&p.Privacy.ShowNDTaste, &p.Privacy.ShowManualTaste,
-		&p.Privacy.ShowPlayCounts, &leaderboard,
+		&p.Privacy.ShowPlayCounts, &leaderboard, &p.Privacy.FedVisibility,
 		&p.CreatedAt, &p.UpdatedAt,
 	)
 	if err != nil {
@@ -197,7 +245,7 @@ func (s *Store) UpdateProfile(p *Profile) error {
 			priv_profile_visible=?, priv_show_display_name=?, priv_show_bio=?, priv_show_location=?,
 			priv_show_lastfm_taste=?, priv_show_lb_taste=?, priv_show_jf_taste=?,
 			priv_show_nd_taste=?, priv_show_manual_taste=?,
-			priv_show_play_counts=?, priv_allow_leaderboard=?,
+			priv_show_play_counts=?, priv_allow_leaderboard=?, priv_fed_visibility=?,
 			updated_at=CURRENT_TIMESTAMP
 		WHERE id=?`,
 		p.Handle, p.DisplayName, p.Bio, p.Location, p.AvatarColor,
@@ -205,7 +253,7 @@ func (s *Store) UpdateProfile(p *Profile) error {
 		p.Privacy.ProfileVisible, p.Privacy.ShowDisplayName, p.Privacy.ShowBio, p.Privacy.ShowLocation,
 		p.Privacy.ShowLastFMTaste, p.Privacy.ShowLBTaste, p.Privacy.ShowJFTaste,
 		p.Privacy.ShowNDTaste, p.Privacy.ShowManualTaste,
-		p.Privacy.ShowPlayCounts, leaderboard,
+		p.Privacy.ShowPlayCounts, leaderboard, p.Privacy.FedVisibility,
 		p.ID,
 	)
 	return err
@@ -424,7 +472,219 @@ func (s *Store) sharedArtistsFor(matchID int64) ([]Artist, error) {
 	return out, rows.Err()
 }
 
-// ── Fetch logs ────────────────────────────────────────────────────────────────
+// ── Federation: identity ──────────────────────────────────────────────────────
+
+func (s *Store) GetIdentity() ([]byte, []byte, error) {
+	var pub, priv []byte
+	err := s.db.QueryRow(`SELECT public_key, private_key FROM instance_identity WHERE id=1`).
+		Scan(&pub, &priv)
+	return pub, priv, err
+}
+
+func (s *Store) SaveIdentity(pub, priv []byte) error {
+	_, err := s.db.Exec(
+		`INSERT INTO instance_identity (id, public_key, private_key) VALUES (1,?,?)
+		 ON CONFLICT(id) DO UPDATE SET public_key=excluded.public_key, private_key=excluded.private_key`,
+		pub, priv)
+	return err
+}
+
+// ── Federation: settings ─────────────────────────────────────────────────────
+
+func (s *Store) GetFedSettings() (FedSettings, error) {
+	var f FedSettings
+	var enabled int
+	err := s.db.QueryRow(`SELECT enabled, instance_name, instance_url FROM fed_settings WHERE id=1`).
+		Scan(&enabled, &f.InstanceName, &f.InstanceURL)
+	f.Enabled = enabled == 1
+	return f, err
+}
+
+func (s *Store) SaveFedSettings(f FedSettings) error {
+	enabled := 0
+	if f.Enabled {
+		enabled = 1
+	}
+	_, err := s.db.Exec(`
+		UPDATE fed_settings SET enabled=?, instance_name=?, instance_url=? WHERE id=1`,
+		enabled, f.InstanceName, f.InstanceURL)
+	return err
+}
+
+// ── Federation: peers ─────────────────────────────────────────────────────────
+
+func (s *Store) UpsertPeer(p *Peer) (int64, error) {
+	var id int64
+	err := s.db.QueryRow(`
+		INSERT INTO peers (url, public_key, name, profile_count, last_seen)
+		VALUES (?,?,?,?,CURRENT_TIMESTAMP)
+		ON CONFLICT(url) DO UPDATE SET
+			public_key=excluded.public_key,
+			name=excluded.name,
+			profile_count=excluded.profile_count,
+			last_seen=CURRENT_TIMESTAMP
+		RETURNING id`,
+		p.URL, []byte(p.PublicKey), p.Name, p.ProfileCount,
+	).Scan(&id)
+	return id, err
+}
+
+func (s *Store) ListPeers(includeBanned bool) ([]Peer, error) {
+	q := `SELECT id, url, public_key, name, profile_count, first_seen, last_seen, banned, ban_reason
+	      FROM peers`
+	if !includeBanned {
+		q += ` WHERE banned=0`
+	}
+	q += ` ORDER BY last_seen DESC`
+	rows, err := s.db.Query(q)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Peer
+	for rows.Next() {
+		var p Peer
+		var banned int
+		var pubKey []byte
+		if err := rows.Scan(&p.ID, &p.URL, &pubKey, &p.Name, &p.ProfileCount,
+			&p.FirstSeen, &p.LastSeen, &banned, &p.BanReason); err != nil {
+			return nil, err
+		}
+		p.PublicKey = pubKey
+		p.Banned = banned == 1
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) BanPeer(id int64, reason string) error {
+	_, err := s.db.Exec(`UPDATE peers SET banned=1, ban_reason=? WHERE id=?`, reason, id)
+	return err
+}
+
+// ── Federation: remote profiles ───────────────────────────────────────────────
+
+func (s *Store) UpsertRemoteProfile(peerID int64, fp string, keys []TasteKey) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck
+
+	expires := time.Now().Add(7 * 24 * time.Hour)
+	var rpID int64
+	err = tx.QueryRow(`
+		INSERT INTO remote_profiles (peer_id, fingerprint, fetched_at, expires_at)
+		VALUES (?,?,CURRENT_TIMESTAMP,?)
+		ON CONFLICT(peer_id, fingerprint) DO UPDATE SET
+			fetched_at=CURRENT_TIMESTAMP,
+			expires_at=excluded.expires_at,
+			tombstoned=0
+		RETURNING id`,
+		peerID, fp, expires,
+	).Scan(&rpID)
+	if err != nil {
+		return err
+	}
+
+	_, err = tx.Exec(`DELETE FROM remote_taste_keys WHERE remote_profile_id=?`, rpID)
+	if err != nil {
+		return err
+	}
+	for _, k := range keys {
+		_, err = tx.Exec(`INSERT INTO remote_taste_keys (remote_profile_id, mbid, name) VALUES (?,?,?)`,
+			rpID, k.MBID, k.Name)
+		if err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func (s *Store) TombstoneRemoteProfile(fingerprint string) error {
+	_, err := s.db.Exec(`UPDATE remote_profiles SET tombstoned=1 WHERE fingerprint=?`, fingerprint)
+	return err
+}
+
+// AllRemoteTaste returns non-expired, non-tombstoned remote taste keys grouped by fingerprint.
+// Used by the matcher to include remote profiles.
+func (s *Store) AllRemoteTaste() (map[string][]TasteKey, error) {
+	rows, err := s.db.Query(`
+		SELECT rp.fingerprint, rtk.mbid, rtk.name
+		FROM remote_profiles rp
+		JOIN remote_taste_keys rtk ON rtk.remote_profile_id = rp.id
+		WHERE rp.tombstoned=0 AND rp.expires_at > CURRENT_TIMESTAMP
+		ORDER BY rp.fingerprint`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[string][]TasteKey)
+	for rows.Next() {
+		var fp, mbid, name string
+		if err := rows.Scan(&fp, &mbid, &name); err != nil {
+			return nil, err
+		}
+		out[fp] = append(out[fp], TasteKey{MBID: mbid, Name: name})
+	}
+	return out, rows.Err()
+}
+
+// EvictExpiredRemoteProfiles removes remote profiles past their TTL.
+func (s *Store) EvictExpiredRemoteProfiles() error {
+	_, err := s.db.Exec(`DELETE FROM remote_profiles WHERE expires_at < CURRENT_TIMESTAMP OR tombstoned=1`)
+	return err
+}
+
+// FederatedTasteVector returns the shareable taste keys for a profile,
+// stripping sources marked private and omitting play counts.
+func (s *Store) FederatedTasteVector(profileID int64) ([]TasteKey, error) {
+	rows, err := s.db.Query(`
+		SELECT te.mbid, te.name
+		FROM taste_entries te
+		JOIN profiles p ON p.id = te.profile_id
+		WHERE te.profile_id = ?
+		  AND p.priv_fed_visibility = 'public'
+		ORDER BY te.rank ASC`, profileID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []TasteKey
+	for rows.Next() {
+		var k TasteKey
+		if err := rows.Scan(&k.MBID, &k.Name); err != nil {
+			return nil, err
+		}
+		out = append(out, k)
+	}
+	return out, rows.Err()
+}
+
+// AllFederatedProfiles returns fingerprint → taste keys for all profiles
+// opted into federation. Used by /fed/profiles.
+func (s *Store) AllFederatedProfiles() (map[string][]TasteKey, error) {
+	rows, err := s.db.Query(`
+		SELECT te.mbid, te.name,
+		       hex(substr(p.handle || p.created_at, 1, 16)) AS fingerprint
+		FROM taste_entries te
+		JOIN profiles p ON p.id = te.profile_id
+		WHERE p.priv_fed_visibility = 'public'
+		ORDER BY p.id, te.rank`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[string][]TasteKey)
+	for rows.Next() {
+		var mbid, name, fp string
+		if err := rows.Scan(&mbid, &name, &fp); err != nil {
+			return nil, err
+		}
+		out[fp] = append(out[fp], TasteKey{MBID: mbid, Name: name})
+	}
+	return out, rows.Err()
+}
 
 func (s *Store) LogFetch(l FetchLog) error {
 	_, err := s.db.Exec(`

@@ -18,22 +18,31 @@ import (
 type Server struct {
 	store   *Store
 	matcher *Matcher
+	fed     *Federation
+	gossip  *GossipWorker
 	mux     *http.ServeMux
 	http    *http.Server
 }
 
 // NewServer registers all routes and returns a ready Server.
-func NewServer(store *Store, homeHTML []byte) *Server {
+func NewServer(store *Store, homeHTML []byte) (*Server, error) {
 	matcher := NewMatcher(store)
+	fed, err := NewFederation(store)
+	if err != nil {
+		return nil, fmt.Errorf("federation init: %w", err)
+	}
+	gossip := NewGossipWorker(fed, store)
 	mux := http.NewServeMux()
 	s := &Server{
 		store:   store,
 		matcher: matcher,
+		fed:     fed,
+		gossip:  gossip,
 		mux:     mux,
 		http:    &http.Server{Handler: mux},
 	}
 	s.routes(homeHTML)
-	return s
+	return s, nil
 }
 
 func (s *Server) routes(homeHTML []byte) {
@@ -64,12 +73,25 @@ func (s *Server) routes(homeHTML []byte) {
 	// --- Matches ---
 	mux.HandleFunc("/api/matches/run", s.handleRunMatcher)
 	mux.HandleFunc("/api/matches", s.handleAllMatches)
+
+	// --- Federation settings ---
+	mux.HandleFunc("/api/federation", s.handleFedSettings)
+
+	// --- Federation public endpoints ---
+	mux.HandleFunc("/.well-known/musictwin", s.fed.HandleWellKnown)
+	mux.HandleFunc("/fed/peers", s.fed.HandleFedPeers)
+	mux.HandleFunc("/fed/announce", s.fed.HandleFedAnnounce)
+	mux.HandleFunc("/fed/profiles", s.fed.HandleFedProfiles)
+	mux.HandleFunc("/fed/tombstone", s.fed.HandleFedTombstone)
 }
 
-// Listen starts the HTTP server.
+// Listen starts the HTTP server and the gossip worker.
 func (s *Server) Listen(addr string) error {
 	s.http.Addr = addr
 	fmt.Printf("musictwin listening on http://0.0.0.0%s\n", addr)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	go s.gossip.Start(ctx)
 
 	quit := make(chan os.Signal, 1)
 	signal.Notify(quit, syscall.SIGTERM, syscall.SIGINT)
@@ -83,12 +105,14 @@ func (s *Server) Listen(addr string) error {
 
 	select {
 	case err := <-errCh:
+		cancel()
 		return err
 	case sig := <-quit:
 		log.Printf("received %v, shutting down...", sig)
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		return s.http.Shutdown(ctx)
+		cancel()
+		shutCtx, shutCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer shutCancel()
+		return s.http.Shutdown(shutCtx)
 	}
 }
 
@@ -451,4 +475,35 @@ func (s *Server) handleRunMatcher(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	jsonOK(w, map[string]string{"status": "ok"})
+}
+
+// ── Federation settings ───────────────────────────────────────────────────────
+
+func (s *Server) handleFedSettings(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		settings, err := s.store.GetFedSettings()
+		if err != nil {
+			jsonErr(w, err.Error(), 500)
+			return
+		}
+		jsonOK(w, settings)
+
+	case http.MethodPut:
+		var req FedSettings
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			jsonErr(w, "bad request", 400)
+			return
+		}
+		if err := s.store.SaveFedSettings(req); err != nil {
+			jsonErr(w, err.Error(), 500)
+			return
+		}
+		// Reload into the live federation object.
+		s.fed.settings = req
+		w.WriteHeader(http.StatusNoContent)
+
+	default:
+		http.Error(w, "method not allowed", 405)
+	}
 }

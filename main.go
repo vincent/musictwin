@@ -52,7 +52,10 @@ func main() {
 		log.Fatalf("read embedded index.html: %v", err)
 	}
 
-	srv := pkg.NewServer(store, homeHTML)
+	srv, err := pkg.NewServer(store, homeHTML)
+	if err != nil {
+		log.Fatalf("server init: %v", err)
+	}
 
 	fmt.Printf("musictwin v0.1.0\n")
 	if err := srv.Listen(*addr); err != nil {
