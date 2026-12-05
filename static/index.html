@@ -1,0 +1,770 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MusicTwin</title>
+<style>
+/* ── Reset & tokens ───────────────────────────────────────────────────────── */
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+:root {
+  --bg:       #0f0f13;
+  --bg2:      #1a1a24;
+  --bg3:      #24243a;
+  --border:   #2e2e48;
+  --accent:   #7c6af7;
+  --accent2:  #a78bfa;
+  --text:     #e8e8f0;
+  --muted:    #8888aa;
+  --green:    #34d399;
+  --red:      #f87171;
+  --yellow:   #fbbf24;
+  --radius:   10px;
+  --gap:      1rem;
+}
+html, body { height: 100%; background: var(--bg); color: var(--text); font-family: system-ui, sans-serif; font-size: 15px; line-height: 1.5; }
+
+/* ── Layout ───────────────────────────────────────────────────────────────── */
+#app { display: flex; flex-direction: column; min-height: 100%; }
+header { background: var(--bg2); border-bottom: 1px solid var(--border); padding: .75rem 1.5rem; display: flex; align-items: center; gap: 1rem; }
+header h1 { font-size: 1.1rem; font-weight: 700; letter-spacing: .03em; color: var(--accent2); flex: 1; }
+header h1 span { color: var(--muted); font-weight: 400; }
+nav { display: flex; gap: .25rem; }
+nav button { background: none; border: none; color: var(--muted); padding: .4rem .8rem; border-radius: 6px; cursor: pointer; font-size: .9rem; transition: .15s; }
+nav button:hover, nav button.active { background: var(--bg3); color: var(--text); }
+main { flex: 1; padding: 1.5rem; max-width: 900px; margin: 0 auto; width: 100%; }
+
+/* ── Cards ────────────────────────────────────────────────────────────────── */
+.card { background: var(--bg2); border: 1px solid var(--border); border-radius: var(--radius); padding: 1.25rem; margin-bottom: 1rem; }
+.card-title { font-size: 1rem; font-weight: 600; margin-bottom: 1rem; color: var(--accent2); display: flex; align-items: center; gap: .5rem; }
+
+/* ── Forms ────────────────────────────────────────────────────────────────── */
+.form-row { display: grid; grid-template-columns: 1fr 1fr; gap: var(--gap); margin-bottom: .75rem; }
+.form-row.single { grid-template-columns: 1fr; }
+.form-row.triple { grid-template-columns: 1fr 1fr 1fr; }
+label { display: block; font-size: .8rem; color: var(--muted); margin-bottom: .3rem; }
+input[type=text], input[type=url], input[type=password], textarea, select {
+  width: 100%; background: var(--bg3); border: 1px solid var(--border);
+  border-radius: 6px; color: var(--text); padding: .5rem .75rem; font-size: .9rem; outline: none;
+  transition: border-color .15s;
+}
+input:focus, textarea:focus, select:focus { border-color: var(--accent); }
+textarea { resize: vertical; min-height: 80px; }
+.hint { font-size: .75rem; color: var(--muted); margin-top: .25rem; }
+
+/* ── Buttons ──────────────────────────────────────────────────────────────── */
+.btn { display: inline-flex; align-items: center; gap: .4rem; padding: .5rem 1.1rem; border-radius: 7px; font-size: .88rem; font-weight: 500; cursor: pointer; border: 1px solid transparent; transition: .15s; }
+.btn-primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+.btn-primary:hover { background: var(--accent2); border-color: var(--accent2); }
+.btn-ghost { background: none; border-color: var(--border); color: var(--text); }
+.btn-ghost:hover { background: var(--bg3); }
+.btn-danger { background: none; border-color: var(--red); color: var(--red); }
+.btn-danger:hover { background: rgba(248,113,113,.1); }
+.btn-sm { padding: .3rem .7rem; font-size: .8rem; }
+.btn:disabled { opacity: .5; cursor: not-allowed; }
+
+/* ── Privacy pills ────────────────────────────────────────────────────────── */
+.vis-group { display: flex; gap: .3rem; }
+.vis-btn { font-size: .75rem; padding: .2rem .6rem; border-radius: 20px; border: 1px solid var(--border); background: var(--bg3); color: var(--muted); cursor: pointer; transition: .15s; white-space: nowrap; }
+.vis-btn.active-public   { background: rgba(52,211,153,.15); border-color: var(--green); color: var(--green); }
+.vis-btn.active-matches-only { background: rgba(124,106,247,.15); border-color: var(--accent); color: var(--accent2); }
+.vis-btn.active-private  { background: rgba(248,113,113,.12); border-color: var(--red); color: var(--red); }
+
+/* ── Avatar ───────────────────────────────────────────────────────────────── */
+.avatar { width: 48px; height: 48px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 1.1rem; flex-shrink: 0; }
+
+/* ── Profile list ─────────────────────────────────────────────────────────── */
+.profile-list { display: flex; flex-direction: column; gap: .5rem; }
+.profile-item { display: flex; align-items: center; gap: 1rem; padding: .9rem 1rem; background: var(--bg2); border: 1px solid var(--border); border-radius: var(--radius); cursor: pointer; transition: .15s; }
+.profile-item:hover { border-color: var(--accent); background: var(--bg3); }
+.profile-item .info { flex: 1; }
+.profile-item .handle { font-weight: 600; }
+.profile-item .meta { font-size: .8rem; color: var(--muted); margin-top: .15rem; }
+.source-badges { display: flex; gap: .3rem; flex-wrap: wrap; margin-top: .3rem; }
+.badge { font-size: .7rem; padding: .15rem .5rem; border-radius: 20px; background: var(--bg3); border: 1px solid var(--border); color: var(--muted); }
+.badge.connected { border-color: var(--green); color: var(--green); background: rgba(52,211,153,.08); }
+
+/* ── Match cards ──────────────────────────────────────────────────────────── */
+.match-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 1rem; }
+.match-card { background: var(--bg2); border: 1px solid var(--border); border-radius: var(--radius); padding: 1rem; }
+.match-score { font-size: 1.8rem; font-weight: 800; color: var(--accent2); }
+.match-pct { font-size: .85rem; color: var(--muted); }
+.match-handles { font-size: .95rem; font-weight: 600; margin: .5rem 0 .4rem; }
+.shared-artists { display: flex; flex-wrap: wrap; gap: .3rem; margin-top: .6rem; }
+.shared-pill { font-size: .75rem; background: var(--bg3); border: 1px solid var(--border); border-radius: 20px; padding: .15rem .6rem; color: var(--accent2); }
+
+/* ── Fetch log ────────────────────────────────────────────────────────────── */
+.log-table { width: 100%; border-collapse: collapse; font-size: .8rem; }
+.log-table th { text-align: left; color: var(--muted); padding: .4rem .6rem; border-bottom: 1px solid var(--border); font-weight: 500; }
+.log-table td { padding: .4rem .6rem; border-bottom: 1px solid var(--border); vertical-align: top; word-break: break-all; }
+.log-table tr:last-child td { border-bottom: none; }
+.status-ok { color: var(--green); }
+.status-err { color: var(--red); }
+.url-cell { font-family: monospace; font-size: .75rem; color: var(--accent2); }
+
+/* ── Misc ─────────────────────────────────────────────────────────────────── */
+.section-header { display: flex; align-items: center; gap: 1rem; margin-bottom: 1rem; }
+.section-header h2 { font-size: 1.15rem; font-weight: 700; flex: 1; }
+.empty { color: var(--muted); text-align: center; padding: 2rem; }
+.spinner { display: inline-block; width: 16px; height: 16px; border: 2px solid var(--border); border-top-color: var(--accent); border-radius: 50%; animation: spin .6s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.toast { position: fixed; bottom: 1.5rem; right: 1.5rem; background: var(--bg3); border: 1px solid var(--border); border-radius: 8px; padding: .7rem 1.1rem; font-size: .88rem; z-index: 999; opacity: 0; transition: opacity .2s; pointer-events: none; }
+.toast.show { opacity: 1; }
+.toast.ok  { border-color: var(--green); color: var(--green); }
+.toast.err { border-color: var(--red); color: var(--red); }
+.divider { border: none; border-top: 1px solid var(--border); margin: 1.25rem 0; }
+.color-row { display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; }
+.color-swatch { width: 28px; height: 28px; border-radius: 50%; border: 2px solid transparent; cursor: pointer; transition: .15s; }
+.color-swatch.selected { border-color: #fff; transform: scale(1.2); }
+.privacy-grid { display: flex; flex-direction: column; gap: .75rem; }
+.privacy-row { display: flex; align-items: center; gap: 1rem; }
+.privacy-label { flex: 1; font-size: .88rem; color: var(--text); }
+.privacy-label small { display: block; font-size: .75rem; color: var(--muted); }
+.info-box { background: rgba(124,106,247,.08); border: 1px solid rgba(124,106,247,.25); border-radius: 8px; padding: .75rem 1rem; font-size: .83rem; color: var(--accent2); line-height: 1.6; margin-bottom: 1rem; }
+.info-box a { color: var(--accent2); }
+</style>
+</head>
+<body>
+<div id="app">
+  <header>
+    <h1>🎵 MusicTwin <span>/ self-hosted</span></h1>
+    <nav id="nav">
+      <button class="active" data-view="discover">Discover</button>
+      <button data-view="profiles">Profiles</button>
+      <button data-view="matches">Matches</button>
+    </nav>
+  </header>
+  <main id="main"></main>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+// ── State ─────────────────────────────────────────────────────────────────────
+const state = {
+  view: 'discover',
+  profiles: [],
+  matches: [],
+  editingProfile: null,   // full Profile object being edited
+  newProfile: false,
+};
+
+const AVATAR_COLORS = [
+  '#6366f1','#7c6af7','#a78bfa','#34d399','#60a5fa',
+  '#f472b6','#fb923c','#facc15','#2dd4bf','#e879f9',
+];
+
+// ── API ───────────────────────────────────────────────────────────────────────
+async function api(method, path, body) {
+  const opts = { method, headers: { 'Content-Type': 'application/json' } };
+  if (body !== undefined) opts.body = JSON.stringify(body);
+  const r = await fetch(path, opts);
+  if (r.status === 204) return null;
+  const json = await r.json();
+  if (!r.ok) throw new Error(json.error || r.statusText);
+  return json;
+}
+
+// ── Toast ──────────────────────────────────────────────────────────────────────
+let toastTimer;
+function toast(msg, type = 'ok') {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.className = `toast show ${type}`;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove('show'), 3000);
+}
+
+// ── Router ────────────────────────────────────────────────────────────────────
+document.getElementById('nav').addEventListener('click', e => {
+  const btn = e.target.closest('[data-view]');
+  if (!btn) return;
+  document.querySelectorAll('nav button').forEach(b => b.classList.remove('active'));
+  btn.classList.add('active');
+  state.view = btn.dataset.view;
+  state.editingProfile = null;
+  state.newProfile = false;
+  render();
+});
+
+// ── Render dispatcher ─────────────────────────────────────────────────────────
+function render() {
+  const main = document.getElementById('main');
+  if (state.editingProfile !== null || state.newProfile) {
+    main.innerHTML = renderProfileEditor();
+    bindProfileEditor();
+    return;
+  }
+  switch (state.view) {
+    case 'discover': main.innerHTML = renderDiscover(); bindDiscover(); break;
+    case 'profiles': main.innerHTML = renderProfiles(); bindProfiles(); break;
+    case 'matches':  main.innerHTML = renderMatches();  bindMatches();  break;
+  }
+}
+
+// ── Discover ──────────────────────────────────────────────────────────────────
+function renderDiscover() {
+  const topMatches = [...state.matches]
+    .filter(m => m.shared_count > 0)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 6);
+
+  return `
+  <div class="section-header">
+    <h2>Find your music twin</h2>
+    <button class="btn btn-primary" id="btn-new-profile">+ New profile</button>
+  </div>
+
+  <div class="info-box">
+    MusicTwin matches people on this instance by comparing top artists from
+    Last.fm, ListenBrainz, Jellyfin, and Navidrome. All data stays on your server.
+    Every API call made on your behalf is logged in your profile's
+    <strong>Fetch log</strong> so you can see exactly what was sent where.
+  </div>
+
+  ${state.profiles.length === 0 ? `<p class="empty">No profiles yet. Create one to get started.</p>` : ''}
+
+  ${topMatches.length > 0 ? `
+  <div class="card">
+    <div class="card-title">🔥 Top matches on this instance</div>
+    <div class="match-grid">
+      ${topMatches.map(renderMatchCard).join('')}
+    </div>
+  </div>` : ''}
+
+  ${state.profiles.length > 0 ? `
+  <div class="card">
+    <div class="card-title">👤 Profiles</div>
+    <div class="profile-list">
+      ${state.profiles.map(renderProfileItem).join('')}
+    </div>
+  </div>` : ''}`;
+}
+
+function bindDiscover() {
+  document.getElementById('btn-new-profile')?.addEventListener('click', () => {
+    state.newProfile = true;
+    state.editingProfile = blankProfile();
+    render();
+  });
+  document.querySelectorAll('.profile-item[data-id]').forEach(el => {
+    el.addEventListener('click', () => {
+      const p = state.profiles.find(p => p.id === +el.dataset.id);
+      if (p) openProfileEditor(p);
+    });
+  });
+}
+
+function renderProfileItem(p) {
+  const initials = (p.display_name || p.handle).slice(0, 2).toUpperCase();
+  const sources = [
+    p.lastfm_user && 'Last.fm',
+    p.lb_user     && 'ListenBrainz',
+    p.jf_user     && 'Jellyfin',
+    p.nd_user     && 'Navidrome',
+  ].filter(Boolean);
+  return `
+  <div class="profile-item" data-id="${p.id}">
+    <div class="avatar" style="background:${p.avatar_color || '#6366f1'}">${initials}</div>
+    <div class="info">
+      <div class="handle">${esc(p.display_name || p.handle)}</div>
+      ${p.display_name ? `<div class="meta">@${esc(p.handle)}</div>` : ''}
+      <div class="source-badges">
+        ${sources.length ? sources.map(s => `<span class="badge connected">${s}</span>`).join('') : '<span class="badge">no sources</span>'}
+      </div>
+    </div>
+    <span class="btn btn-ghost btn-sm">Edit →</span>
+  </div>`;
+}
+
+// ── Profiles view ─────────────────────────────────────────────────────────────
+function renderProfiles() {
+  return `
+  <div class="section-header">
+    <h2>All profiles</h2>
+    <button class="btn btn-primary" id="btn-new-profile">+ New profile</button>
+  </div>
+  ${state.profiles.length === 0 ? `<p class="empty">No profiles yet.</p>` : `
+  <div class="profile-list">
+    ${state.profiles.map(renderProfileItem).join('')}
+  </div>`}`;
+}
+
+function bindProfiles() {
+  document.getElementById('btn-new-profile')?.addEventListener('click', () => {
+    state.newProfile = true;
+    state.editingProfile = blankProfile();
+    render();
+  });
+  document.querySelectorAll('.profile-item[data-id]').forEach(el => {
+    el.addEventListener('click', () => {
+      const p = state.profiles.find(p => p.id === +el.dataset.id);
+      if (p) openProfileEditor(p);
+    });
+  });
+}
+
+// ── Matches view ──────────────────────────────────────────────────────────────
+function renderMatches() {
+  const sorted = [...state.matches].sort((a, b) => b.score - a.score);
+  return `
+  <div class="section-header">
+    <h2>All matches</h2>
+    <button class="btn btn-ghost" id="btn-run-matcher">⚙ Recompute</button>
+  </div>
+  ${sorted.length === 0 ? `<p class="empty">No matches yet. Add at least two profiles and sync them.</p>` : `
+  <div class="match-grid">${sorted.map(renderMatchCard).join('')}</div>`}`;
+}
+
+function renderMatchCard(m) {
+  const pct = Math.round(m.score * 100);
+  const color = pct >= 60 ? 'var(--green)' : pct >= 30 ? 'var(--accent2)' : 'var(--muted)';
+  const artists = (m.shared_artists || []).slice(0, 8);
+  return `
+  <div class="match-card">
+    <div class="match-score" style="color:${color}">${pct}%</div>
+    <div class="match-pct">${m.shared_count} shared artists</div>
+    <div class="match-handles">${esc(m.handle_a)} × ${esc(m.handle_b)}</div>
+    ${artists.length ? `<div class="shared-artists">${artists.map(a =>
+      `<span class="shared-pill">${esc(a.name)}</span>`).join('')}</div>` : ''}
+  </div>`;
+}
+
+function bindMatches() {
+  document.getElementById('btn-run-matcher')?.addEventListener('click', async () => {
+    try {
+      await api('POST', '/api/matches/run');
+      await loadAll();
+      toast('Matches recomputed');
+    } catch(e) { toast(e.message, 'err'); }
+  });
+}
+
+// ── Profile editor ────────────────────────────────────────────────────────────
+function blankProfile() {
+  return {
+    id: null, handle: '', display_name: '', bio: '', location: '',
+    avatar_color: '#6366f1',
+    lastfm_user: '', lb_user: '', jf_user: '', jf_user_id: '', nd_user: '',
+    privacy: {
+      profile_visible: 'public',
+      show_display_name: 'public',
+      show_bio: 'public',
+      show_location: 'matches-only',
+      show_lastfm_taste: 'matches-only',
+      show_lb_taste: 'matches-only',
+      show_jf_taste: 'matches-only',
+      show_nd_taste: 'matches-only',
+      show_manual_taste: 'matches-only',
+      show_play_counts: 'matches-only',
+      allow_leaderboard: true,
+    },
+    _config: { jf_base_url: '', jf_api_key: '', nd_base_url: '', nd_username: '', nd_password: '' },
+    _fetchlogs: [],
+  };
+}
+
+async function openProfileEditor(p) {
+  state.editingProfile = { ...p, _config: null, _fetchlogs: [] };
+  render();
+  // load server config and fetch logs in background
+  try {
+    const cfg = await api('GET', `/api/profiles/${p.id}/config`);
+    state.editingProfile._config = cfg;
+    render();
+  } catch(_) {}
+  try {
+    const logs = await api('GET', `/api/profiles/${p.id}/fetchlogs?limit=30`);
+    state.editingProfile._fetchlogs = logs || [];
+    render();
+  } catch(_) {}
+}
+
+function renderProfileEditor() {
+  const p = state.editingProfile;
+  const isNew = !p.id;
+  const initials = (p.display_name || p.handle || '?').slice(0, 2).toUpperCase();
+  const cfg = p._config || {};
+  const logs = p._fetchlogs || [];
+
+  return `
+  <div class="section-header">
+    <button class="btn btn-ghost btn-sm" id="btn-back">← Back</button>
+    <h2>${isNew ? 'New profile' : 'Edit profile'}</h2>
+    ${!isNew ? `<button class="btn btn-danger btn-sm" id="btn-delete">Delete</button>` : ''}
+  </div>
+
+  <!-- Personal info -->
+  <div class="card">
+    <div class="card-title">👤 Personal info</div>
+    <div style="display:flex; gap:1.5rem; align-items:flex-start; flex-wrap:wrap">
+      <div>
+        <div class="avatar" id="avatar-preview" style="background:${p.avatar_color || '#6366f1'}; width:72px; height:72px; font-size:1.5rem">${initials}</div>
+        <div style="margin-top:.6rem">
+          <div class="color-row" id="color-swatches">
+            ${AVATAR_COLORS.map(c => `<div class="color-swatch${c === (p.avatar_color || '#6366f1') ? ' selected' : ''}" data-color="${c}" style="background:${c}"></div>`).join('')}
+          </div>
+        </div>
+      </div>
+      <div style="flex:1; min-width:200px">
+        <div class="form-row">
+          <div>
+            <label>Handle <span style="color:var(--red)">*</span></label>
+            <input type="text" id="f-handle" value="${esc(p.handle)}" placeholder="unique_name" required>
+            <div class="hint">Unique. Used in matching. Lowercase letters, numbers, underscores.</div>
+          </div>
+          <div>
+            <label>Display name</label>
+            <input type="text" id="f-displayname" value="${esc(p.display_name || '')}" placeholder="Your Name">
+          </div>
+        </div>
+        <div class="form-row single">
+          <div>
+            <label>Bio</label>
+            <textarea id="f-bio" placeholder="A few words about your music taste…">${esc(p.bio || '')}</textarea>
+          </div>
+        </div>
+        <div class="form-row single">
+          <div>
+            <label>Location <span style="color:var(--muted); font-weight:400">(optional, never geolocated)</span></label>
+            <input type="text" id="f-location" value="${esc(p.location || '')}" placeholder="Berlin, Germany">
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Sources -->
+  <div class="card">
+    <div class="card-title">🎵 Music sources</div>
+
+    <div class="info-box">
+      Every fetch is logged in the <strong>Fetch log</strong> below — you can see the full URL
+      (passwords are replaced with <code>***</code>, API keys are sent in HTTP headers and never logged).
+    </div>
+
+    <div class="form-row">
+      <div>
+        <label>Last.fm username</label>
+        <input type="text" id="f-lastfm" value="${esc(p.lastfm_user || '')}" placeholder="lastfm_username">
+        <div class="hint">Public endpoint — no API key needed. Fetches top 50 artists (all time).</div>
+      </div>
+      <div>
+        <label>ListenBrainz username</label>
+        <input type="text" id="f-lb" value="${esc(p.lb_user || '')}" placeholder="listenbrainz_username">
+        <div class="hint">Public API. Fetches top 50 artists (all time).</div>
+      </div>
+    </div>
+
+    <hr class="divider">
+    <div style="font-size:.85rem; font-weight:600; color:var(--muted); margin-bottom:.75rem">Jellyfin</div>
+
+    <div class="info-box">
+      <strong>No plugin required.</strong> Uses <code>GET /Artists?sortBy=PlayCount</code> with your user ID and an API key.
+      The API key is sent in the <code>X-Emby-Authorization</code> HTTP header and is <strong>never written to the fetch log</strong>
+      — only the URL (without the key) is logged.
+    </div>
+
+    <div class="form-row triple">
+      <div>
+        <label>Jellyfin base URL</label>
+        <input type="url" id="f-jf-url" value="${esc(cfg.jf_base_url || '')}" placeholder="http://jellyfin:8096">
+      </div>
+      <div>
+        <label>Jellyfin user ID</label>
+        <input type="text" id="f-jf-userid" value="${esc(p.jf_user_id || '')}" placeholder="UUID from Admin → Users">
+        <div class="hint">Admin → Users → click user → copy the ID from the URL.</div>
+      </div>
+      <div>
+        <label>API key</label>
+        <input type="password" id="f-jf-key" value="${esc(cfg.jf_api_key || '')}" placeholder="Admin → API Keys">
+        <div class="hint">Never logged. Sent in HTTP header only.</div>
+      </div>
+    </div>
+    <div class="form-row single">
+      <div>
+        <label>Jellyfin display username <span style="color:var(--muted); font-weight:400">(optional, shown to matches)</span></label>
+        <input type="text" id="f-jf-user" value="${esc(p.jf_user || '')}" placeholder="YourJellyfinUsername">
+      </div>
+    </div>
+
+    <hr class="divider">
+    <div style="font-size:.85rem; font-weight:600; color:var(--muted); margin-bottom:.75rem">Navidrome / OpenSubsonic</div>
+
+    <div class="info-box">
+      Uses <code>getAlbumList2?type=frequent</code> (most-played albums) and
+      <code>getArtistInfo2</code> per artist to resolve MusicBrainz IDs.
+      Credentials are <strong>MD5-hashed with a random salt</strong> per the Subsonic spec before being sent —
+      your plaintext password is never transmitted or logged.
+    </div>
+
+    <div class="form-row triple">
+      <div>
+        <label>Navidrome base URL</label>
+        <input type="url" id="f-nd-url" value="${esc(cfg.nd_base_url || '')}" placeholder="http://navidrome:4533">
+      </div>
+      <div>
+        <label>Username</label>
+        <input type="text" id="f-nd-user" value="${esc(p.nd_user || '')}" placeholder="navidrome_user">
+      </div>
+      <div>
+        <label>Password</label>
+        <input type="password" id="f-nd-pass" value="${esc(cfg.nd_password || '')}" placeholder="••••••••">
+        <div class="hint">MD5+salt hashed before sending. Never logged in plaintext.</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Privacy settings -->
+  <div class="card">
+    <div class="card-title">🔒 Privacy settings</div>
+    <p style="font-size:.83rem; color:var(--muted); margin-bottom:1rem">
+      Control what others on this instance can see. <strong>private</strong> means never shown to others
+      but still used for matching. <strong>matches-only</strong> means only your confirmed matches see it.
+    </p>
+    <div class="privacy-grid" id="privacy-grid">
+      ${renderPrivacyRow('profile_visible',  'Profile visibility', 'Whether your profile appears in discovery at all', p.privacy)}
+      ${renderPrivacyRow('show_display_name','Display name',       'Show your display name to others',                p.privacy)}
+      ${renderPrivacyRow('show_bio',         'Bio',                'Show your bio text',                              p.privacy)}
+      ${renderPrivacyRow('show_location',    'Location',           'Show your location field',                        p.privacy)}
+      ${renderPrivacyRow('show_lastfm_taste','Last.fm source label','Show "via Last.fm" on shared artists',           p.privacy)}
+      ${renderPrivacyRow('show_lb_taste',    'ListenBrainz source label', 'Show "via ListenBrainz" on shared artists', p.privacy)}
+      ${renderPrivacyRow('show_jf_taste',    'Jellyfin source label','Show "via Jellyfin" on shared artists',         p.privacy)}
+      ${renderPrivacyRow('show_nd_taste',    'Navidrome source label','Show "via Navidrome" on shared artists',       p.privacy)}
+      ${renderPrivacyRow('show_play_counts', 'Play counts',         'Show play counts alongside shared artists',      p.privacy)}
+      <div class="privacy-row">
+        <div class="privacy-label">
+          Leaderboard
+          <small>Appear in the global top-matches leaderboard</small>
+        </div>
+        <label style="display:flex; align-items:center; gap:.4rem; cursor:pointer">
+          <input type="checkbox" id="priv-leaderboard" ${(p.privacy?.allow_leaderboard !== false) ? 'checked' : ''}>
+          <span style="font-size:.8rem">Allow</span>
+        </label>
+      </div>
+    </div>
+  </div>
+
+  <!-- Actions -->
+  <div style="display:flex; gap:.75rem; flex-wrap:wrap; margin-bottom:1.5rem">
+    <button class="btn btn-primary" id="btn-save">💾 Save</button>
+    ${!isNew ? `<button class="btn btn-ghost" id="btn-sync">🔄 Sync all sources</button>` : ''}
+  </div>
+
+  <!-- Fetch log -->
+  ${!isNew ? `
+  <div class="card">
+    <div class="card-title">📡 Fetch log <span style="font-size:.8rem; color:var(--muted); font-weight:400">— every outbound request made for this profile</span></div>
+    ${logs.length === 0 ? `<p class="empty" style="padding:1rem">No requests yet. Sync to see activity.</p>` : `
+    <div style="overflow-x:auto">
+      <table class="log-table">
+        <thead><tr>
+          <th>Time</th><th>Source</th><th>Status</th><th>URL</th><th>Error</th>
+        </tr></thead>
+        <tbody>
+          ${logs.map(l => `
+          <tr>
+            <td style="white-space:nowrap">${fmtTime(l.fetched_at)}</td>
+            <td><span class="badge connected">${esc(l.source)}</span></td>
+            <td class="${l.status >= 200 && l.status < 300 ? 'status-ok' : 'status-err'}">${l.status || '—'}</td>
+            <td class="url-cell">${esc(l.url)}</td>
+            <td style="color:var(--red)">${esc(l.error || '')}</td>
+          </tr>`).join('')}
+        </tbody>
+      </table>
+    </div>`}
+  </div>` : ''}`;
+}
+
+function renderPrivacyRow(key, label, hint, privacy) {
+  const val = (privacy && privacy[key]) || 'matches-only';
+  return `
+  <div class="privacy-row">
+    <div class="privacy-label">${label}<small>${hint}</small></div>
+    <div class="vis-group" data-priv-key="${key}">
+      ${['public','matches-only','private'].map(v => `
+        <button class="vis-btn${val === v ? ' active-'+v : ''}" data-val="${v}">
+          ${v === 'public' ? '🌐 public' : v === 'matches-only' ? '🔗 matches' : '🔒 private'}
+        </button>`).join('')}
+    </div>
+  </div>`;
+}
+
+function bindProfileEditor() {
+  const p = state.editingProfile;
+
+  // Back
+  document.getElementById('btn-back')?.addEventListener('click', () => {
+    state.editingProfile = null;
+    state.newProfile = false;
+    render();
+  });
+
+  // Avatar color swatches
+  document.getElementById('color-swatches')?.addEventListener('click', e => {
+    const sw = e.target.closest('.color-swatch');
+    if (!sw) return;
+    p.avatar_color = sw.dataset.color;
+    document.querySelectorAll('.color-swatch').forEach(s => s.classList.toggle('selected', s.dataset.color === p.avatar_color));
+    document.getElementById('avatar-preview').style.background = p.avatar_color;
+    // Update initials too
+    const h = document.getElementById('f-handle')?.value || '';
+    const dn = document.getElementById('f-displayname')?.value || '';
+    document.getElementById('avatar-preview').textContent = (dn || h || '?').slice(0, 2).toUpperCase();
+  });
+
+  // Live initials update
+  ['f-handle','f-displayname'].forEach(id => {
+    document.getElementById(id)?.addEventListener('input', () => {
+      const dn = document.getElementById('f-displayname').value;
+      const h  = document.getElementById('f-handle').value;
+      document.getElementById('avatar-preview').textContent = (dn || h || '?').slice(0, 2).toUpperCase();
+    });
+  });
+
+  // Privacy vis pills
+  document.querySelectorAll('.vis-group').forEach(group => {
+    group.addEventListener('click', e => {
+      const btn = e.target.closest('.vis-btn');
+      if (!btn) return;
+      const key = group.dataset.privKey;
+      const val = btn.dataset.val;
+      if (!p.privacy) p.privacy = {};
+      p.privacy[key] = val;
+      group.querySelectorAll('.vis-btn').forEach(b => {
+        b.className = `vis-btn${b.dataset.val === val ? ' active-'+val : ''}`;
+      });
+    });
+  });
+
+  // Save
+  document.getElementById('btn-save')?.addEventListener('click', async () => {
+    const btn = document.getElementById('btn-save');
+    btn.disabled = true;
+    btn.innerHTML = '<span class="spinner"></span> Saving…';
+    try {
+      await saveProfile();
+      toast('Profile saved ✓');
+      await loadAll();
+      state.editingProfile = null;
+      state.newProfile = false;
+      render();
+    } catch(e) {
+      toast(e.message, 'err');
+      btn.disabled = false;
+      btn.textContent = '💾 Save';
+    }
+  });
+
+  // Sync
+  document.getElementById('btn-sync')?.addEventListener('click', async () => {
+    const btn = document.getElementById('btn-sync');
+    btn.disabled = true;
+    btn.innerHTML = '<span class="spinner"></span> Syncing…';
+    try {
+      const res = await api('POST', `/api/profiles/${p.id}/sync`);
+      const results = res.results || [];
+      const ok = results.filter(r => !r.error).map(r => `${r.source}: ${r.count} artists`).join(', ');
+      const errs = results.filter(r => r.error).map(r => `${r.source}: ${r.error}`).join('; ');
+      if (ok) toast(`Synced — ${ok}`);
+      if (errs) toast(errs, 'err');
+      await loadAll();
+      await openProfileEditor(state.profiles.find(pr => pr.id === p.id) || p);
+    } catch(e) {
+      toast(e.message, 'err');
+      btn.disabled = false;
+      btn.textContent = '🔄 Sync all sources';
+    }
+  });
+
+  // Delete
+  document.getElementById('btn-delete')?.addEventListener('click', async () => {
+    if (!confirm(`Delete profile @${p.handle}? This cannot be undone.`)) return;
+    try {
+      await api('DELETE', `/api/profiles/${p.id}`);
+      toast('Profile deleted');
+      await loadAll();
+      state.editingProfile = null;
+      state.newProfile = false;
+      render();
+    } catch(e) { toast(e.message, 'err'); }
+  });
+}
+
+async function saveProfile() {
+  const p = state.editingProfile;
+  const handle      = document.getElementById('f-handle').value.trim();
+  const displayName = document.getElementById('f-displayname').value.trim();
+  const bio         = document.getElementById('f-bio').value.trim();
+  const location    = document.getElementById('f-location').value.trim();
+  const lastfmUser  = document.getElementById('f-lastfm').value.trim();
+  const lbUser      = document.getElementById('f-lb').value.trim();
+  const jfUser      = document.getElementById('f-jf-user').value.trim();
+  const jfUserID    = document.getElementById('f-jf-userid').value.trim();
+  const ndUser      = document.getElementById('f-nd-user').value.trim();
+
+  if (!handle) throw new Error('Handle is required');
+
+  const privacy = p.privacy || {};
+  privacy.allow_leaderboard = document.getElementById('priv-leaderboard')?.checked !== false;
+
+  const profileBody = {
+    handle, display_name: displayName, bio, location,
+    avatar_color: p.avatar_color || '#6366f1',
+    lastfm_user: lastfmUser, lb_user: lbUser,
+    jf_user: jfUser, jf_user_id: jfUserID, nd_user: ndUser,
+    privacy,
+  };
+
+  let saved;
+  if (!p.id) {
+    saved = await api('POST', '/api/profiles', { handle });
+    await api('PUT', `/api/profiles/${saved.id}`, profileBody);
+    saved = await api('GET', `/api/profiles/${saved.id}`);
+  } else {
+    await api('PUT', `/api/profiles/${p.id}`, profileBody);
+    saved = await api('GET', `/api/profiles/${p.id}`);
+  }
+
+  // Save server config
+  const cfgBody = {
+    jf_base_url: document.getElementById('f-jf-url').value.trim(),
+    jf_api_key:  document.getElementById('f-jf-key').value,
+    nd_base_url: document.getElementById('f-nd-url').value.trim(),
+    nd_username: ndUser,
+    nd_password: document.getElementById('f-nd-pass').value,
+  };
+  await api('PUT', `/api/profiles/${saved.id}/config`, cfgBody);
+
+  state.editingProfile = { ...saved, _config: null, _fetchlogs: [] };
+  return saved;
+}
+
+// ── Data loading ──────────────────────────────────────────────────────────────
+async function loadAll() {
+  const [profiles, matches] = await Promise.all([
+    api('GET', '/api/profiles'),
+    api('GET', '/api/matches'),
+  ]);
+  state.profiles = profiles || [];
+  state.matches  = matches  || [];
+}
+
+// ── Utils ─────────────────────────────────────────────────────────────────────
+function esc(s) {
+  return String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+}
+
+function fmtTime(iso) {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  return d.toLocaleString(undefined, { month:'short', day:'numeric', hour:'2-digit', minute:'2-digit' });
+}
+
+// ── Boot ──────────────────────────────────────────────────────────────────────
+(async () => {
+  await loadAll();
+  render();
+})();
+</script>
+</body>
+</html>

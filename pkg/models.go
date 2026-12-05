@@ -1,0 +1,150 @@
+package pkg
+
+import "time"
+
+// Artist is a normalised artist record keyed by MusicBrainz ID.
+// When MBID is empty the name alone is used as a fallback key.
+type Artist struct {
+	MBID string `json:"mbid"`
+	Name string `json:"name"`
+}
+
+// Source identifies where a taste vector was obtained.
+type Source string
+
+const (
+	SourceLastFM       Source = "lastfm"
+	SourceListenBrainz Source = "listenbrainz"
+	SourceJellyfin     Source = "jellyfin"
+	SourceNavidrome    Source = "navidrome"
+	SourceManual       Source = "manual"
+)
+
+// Visibility controls what other users can see about a profile or source.
+//
+//	public       — anyone on this instance can see it
+//	matches-only — only confirmed matches see it
+//	private      — never shown to others (still used for matching)
+type Visibility string
+
+const (
+	VisPublic      Visibility = "public"
+	VisMatchesOnly Visibility = "matches-only"
+	VisPrivate     Visibility = "private"
+)
+
+// Profile is a registered user on this instance.
+type Profile struct {
+	ID     int64  `json:"id"`
+	Handle string `json:"handle"` // unique display name, chosen by user
+
+	// Personal info — all optional, all controlled by privacy settings.
+	DisplayName string `json:"display_name,omitempty"` // "friendly" name, can differ from handle
+	Bio         string `json:"bio,omitempty"`          // short free text
+	Location    string `json:"location,omitempty"`     // city / region, free text — never geolocated
+	AvatarColor string `json:"avatar_color,omitempty"` // CSS color for the generated initials avatar
+
+	// Source usernames — stored here so the UI can show "connected" state.
+	LastFMUser string `json:"lastfm_user,omitempty"`
+	LBUser     string `json:"lb_user,omitempty"`    // ListenBrainz
+	JFUser     string `json:"jf_user,omitempty"`    // Jellyfin display username
+	JFUserID   string `json:"jf_user_id,omitempty"` // Jellyfin internal UUID
+	NDUser     string `json:"nd_user,omitempty"`    // Navidrome username
+
+	Privacy   PrivacySettings `json:"privacy"`
+	CreatedAt time.Time       `json:"created_at"`
+	UpdatedAt time.Time       `json:"updated_at"`
+}
+
+// PrivacySettings lets each user control what leaks out and when.
+type PrivacySettings struct {
+	// Profile-level visibility
+	ProfileVisible Visibility `json:"profile_visible"` // whether the profile appears in discovery at all
+
+	// Personal info visibility (independent of matching)
+	ShowDisplayName Visibility `json:"show_display_name"`
+	ShowBio         Visibility `json:"show_bio"`
+	ShowLocation    Visibility `json:"show_location"`
+
+	// Per-source taste visibility — controls whether others can see
+	// *which* source contributed shared artists.
+	// The source is still used for matching regardless of this setting.
+	ShowLastFMTaste   Visibility `json:"show_lastfm_taste"`
+	ShowLBTaste       Visibility `json:"show_lb_taste"`
+	ShowJFTaste       Visibility `json:"show_jf_taste"`
+	ShowNDTaste       Visibility `json:"show_nd_taste"`
+	ShowManualTaste   Visibility `json:"show_manual_taste"`
+
+	// Whether to show play counts alongside shared artists (can feel invasive)
+	ShowPlayCounts Visibility `json:"show_play_counts"`
+
+	// Whether this profile appears in the global "top matches" leaderboard
+	AllowLeaderboard bool `json:"allow_leaderboard"`
+}
+
+// DefaultPrivacy returns a sensible out-of-the-box privacy configuration:
+// profile is visible to matches only, play counts are hidden from public.
+func DefaultPrivacy() PrivacySettings {
+	return PrivacySettings{
+		ProfileVisible:    VisPublic,
+		ShowDisplayName:   VisPublic,
+		ShowBio:           VisPublic,
+		ShowLocation:      VisMatchesOnly,
+		ShowLastFMTaste:   VisMatchesOnly,
+		ShowLBTaste:       VisMatchesOnly,
+		ShowJFTaste:       VisMatchesOnly,
+		ShowNDTaste:       VisMatchesOnly,
+		ShowManualTaste:   VisMatchesOnly,
+		ShowPlayCounts:    VisMatchesOnly,
+		AllowLeaderboard:  true,
+	}
+}
+
+// TasteEntry is one artist in a profile's taste vector.
+type TasteEntry struct {
+	ProfileID int64  `json:"profile_id"`
+	Source    Source `json:"source"`
+	MBID      string `json:"mbid"`
+	Name      string `json:"name"`
+	PlayCount int    `json:"play_count"`
+	Rank      int    `json:"rank"` // 1 = top
+}
+
+// Match is a computed similarity between two profiles.
+type Match struct {
+	ID            int64     `json:"id"`
+	ProfileA      int64     `json:"profile_a"`
+	ProfileB      int64     `json:"profile_b"`
+	HandleA       string    `json:"handle_a"`
+	HandleB       string    `json:"handle_b"`
+	Score         float64   `json:"score"`        // Jaccard [0,1]
+	SharedCount   int       `json:"shared_count"` // artists in common
+	ComputedAt    time.Time `json:"computed_at"`
+	SharedArtists []Artist  `json:"shared_artists,omitempty"`
+}
+
+// FetchLog records every outbound API call for full transparency.
+// Passwords and API keys are NEVER written here — only redacted placeholders.
+type FetchLog struct {
+	ID        int64     `json:"id"`
+	ProfileID int64     `json:"profile_id"`
+	Source    Source    `json:"source"`
+	URL       string    `json:"url"`            // full URL — passwords replaced with ***
+	Body      string    `json:"body,omitempty"` // POST body if any (secrets stripped)
+	Status    int       `json:"status"`
+	FetchedAt time.Time `json:"fetched_at"`
+	Error     string    `json:"error,omitempty"`
+}
+
+// ServerConfig holds connection details for local media servers.
+// Passwords and keys are stored in the DB but never written to FetchLog.
+type ServerConfig struct {
+	// Jellyfin
+	JFBaseURL string `json:"jf_base_url,omitempty"`
+	JFAPIKey  string `json:"jf_api_key,omitempty"` // header-only, never logged
+
+	// Navidrome / any OpenSubsonic server
+	NDBaseURL  string `json:"nd_base_url,omitempty"`
+	NDUsername string `json:"nd_username,omitempty"`
+	NDPassword string `json:"nd_password,omitempty"` // MD5-hashed before every request, never logged raw
+}
