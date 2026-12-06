@@ -367,38 +367,53 @@ func (s *Server) handleSync(w http.ResponseWriter, r *http.Request, profileID in
 	type syncResult struct {
 		Source  string `json:"source"`
 		Count   int    `json:"count"`
+		New     int    `json:"new,omitempty"` // newly inserted listen events
+		Keys    int    `json:"keys,omitempty"` // derived listen keys
 		Error   string `json:"error,omitempty"`
 	}
 	var results []syncResult
 
+	// ── Last.fm ──────────────────────────────────────────────────────────────
 	if p.LastFMUser != "" {
-		entries, err := FetchLastFM(s.store, profileID, p.LastFMUser)
 		r := syncResult{Source: string(SourceLastFM)}
-		if err != nil {
+		// Always refresh top-artists (fast, used as Jaccard fallback).
+		if entries, err := FetchLastFM(s.store, profileID, p.LastFMUser); err != nil {
 			r.Error = err.Error()
 		} else {
 			_ = s.store.ReplaceTaste(profileID, SourceLastFM, entries)
 			r.Count = len(entries)
 		}
+		// Incremental listen history import.
+		since, _ := s.store.LatestListenAt(profileID, SourceLastFM)
+		if listens, err := FetchLastFMListens(s.store, profileID, p.LastFMUser, since, 10); err == nil {
+			inserted, _ := s.store.BulkInsertListens(listens)
+			r.New = inserted
+		}
 		results = append(results, r)
 	}
 
+	// ── ListenBrainz ─────────────────────────────────────────────────────────
 	if p.LBUser != "" {
-		entries, err := FetchListenBrainz(s.store, profileID, p.LBUser)
 		r := syncResult{Source: string(SourceListenBrainz)}
-		if err != nil {
+		if entries, err := FetchListenBrainz(s.store, profileID, p.LBUser); err != nil {
 			r.Error = err.Error()
 		} else {
 			_ = s.store.ReplaceTaste(profileID, SourceListenBrainz, entries)
 			r.Count = len(entries)
 		}
+		since, _ := s.store.LatestListenAt(profileID, SourceListenBrainz)
+		if listens, err := FetchListenBrainzListens(s.store, profileID, p.LBUser, since, 10); err == nil {
+			inserted, _ := s.store.BulkInsertListens(listens)
+			r.New = inserted
+		}
 		results = append(results, r)
 	}
 
+	// ── Jellyfin ──────────────────────────────────────────────────────────────
+	// Jellyfin top-artists only (no individual event API without plugin).
 	if p.JFUserID != "" && cfg.JFBaseURL != "" {
-		entries, err := FetchJellyfin(s.store, profileID, cfg, p.JFUserID)
 		r := syncResult{Source: string(SourceJellyfin)}
-		if err != nil {
+		if entries, err := FetchJellyfin(s.store, profileID, cfg, p.JFUserID); err != nil {
 			r.Error = err.Error()
 		} else {
 			_ = s.store.ReplaceTaste(profileID, SourceJellyfin, entries)
@@ -407,16 +422,38 @@ func (s *Server) handleSync(w http.ResponseWriter, r *http.Request, profileID in
 		results = append(results, r)
 	}
 
+	// ── Navidrome ─────────────────────────────────────────────────────────────
 	if p.NDUser != "" && cfg.NDBaseURL != "" {
-		entries, err := FetchNavidrome(s.store, profileID, cfg)
 		r := syncResult{Source: string(SourceNavidrome)}
-		if err != nil {
+		if entries, err := FetchNavidrome(s.store, profileID, cfg); err != nil {
 			r.Error = err.Error()
 		} else {
 			_ = s.store.ReplaceTaste(profileID, SourceNavidrome, entries)
 			r.Count = len(entries)
 		}
+		// Also import listen events (approximate timestamps from Navidrome played field).
+		if listens, err := FetchNavidromeListens(s.store, profileID, cfg); err == nil {
+			inserted, _ := s.store.BulkInsertListens(listens)
+			r.New = inserted
+		}
 		results = append(results, r)
+	}
+
+	// ── Rebuild listen key index ──────────────────────────────────────────────
+	granularity := p.Privacy.SyncGranularity
+	if granularity == "" {
+		granularity = BucketDay
+	}
+	if keys, err := s.store.RebuildListenKeys(profileID, granularity); err != nil {
+		log.Printf("rebuild listen keys for profile %d: %v", profileID, err)
+	} else {
+		// Attach key count to results summary (not per-source).
+		for i := range results {
+			if results[i].New > 0 {
+				results[i].Keys = keys
+				break
+			}
+		}
 	}
 
 	// Re-run matching after sync.

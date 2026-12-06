@@ -39,6 +39,313 @@ func redactURL(raw string) string {
 	return u.String()
 }
 
+// ---- Last.fm listen history --------------------------------------------------
+
+type lastFMTrack struct {
+	Artist struct {
+		MBID string `json:"mbid"`
+		Name string `json:"#text"`
+	} `json:"artist"`
+	Date struct {
+		UTS string `json:"uts"` // Unix timestamp as string
+	} `json:"date"`
+	NowPlaying string `json:"@attr,omitempty"` // "true" if currently playing — skip it
+}
+
+type lastFMRecentTracksResponse struct {
+	RecentTracks struct {
+		Track []lastFMTrack `json:"track"`
+		Attr  struct {
+			TotalPages string `json:"totalPages"`
+		} `json:"@attr"`
+	} `json:"recenttracks"`
+}
+
+// FetchLastFMListens fetches recent scrobbles for a Last.fm user (up to maxPages×200).
+// Since is the earliest timestamp to fetch; pass zero to fetch all history.
+// Returns individual listen events suitable for BulkInsertListens.
+func FetchLastFMListens(store *Store, profileID int64, username string, since time.Time, maxPages int) ([]Listen, error) {
+	if maxPages <= 0 {
+		maxPages = 5 // safe default: ~1000 recent listens
+	}
+
+	var all []Listen
+	for page := 1; page <= maxPages; page++ {
+		endpoint := fmt.Sprintf(
+			"https://ws.audioscrobbler.com/2.0/?method=user.getrecenttracks&user=%s&limit=200&page=%d&format=json",
+			url.QueryEscape(username), page,
+		)
+		if !since.IsZero() {
+			endpoint += fmt.Sprintf("&from=%d", since.Unix())
+		}
+
+		logEntry := FetchLog{
+			ProfileID: profileID,
+			Source:    SourceLastFM,
+			URL:       endpoint,
+			FetchedAt: time.Now(),
+		}
+
+		resp, err := httpClient().Get(endpoint)
+		if err != nil {
+			logEntry.Error = err.Error()
+			_ = store.LogFetch(logEntry)
+			return all, fmt.Errorf("lastfm listens fetch: %w", err)
+		}
+		defer resp.Body.Close()
+		logEntry.Status = resp.StatusCode
+
+		body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		if err != nil {
+			logEntry.Error = err.Error()
+			_ = store.LogFetch(logEntry)
+			return all, err
+		}
+		_ = store.LogFetch(logEntry)
+
+		if resp.StatusCode != http.StatusOK {
+			return all, fmt.Errorf("lastfm listens HTTP %d", resp.StatusCode)
+		}
+
+		var parsed lastFMRecentTracksResponse
+		if err := json.Unmarshal(body, &parsed); err != nil {
+			return all, fmt.Errorf("lastfm listens parse: %w", err)
+		}
+
+		pageHadNew := false
+		for _, t := range parsed.RecentTracks.Track {
+			if t.NowPlaying == "true" {
+				continue // skip currently-playing pseudo-entry
+			}
+			uts, err := strconv.ParseInt(t.Date.UTS, 10, 64)
+			if err != nil {
+				continue // malformed timestamp — skip
+			}
+			listenedAt := time.Unix(uts, 0).UTC()
+			if !since.IsZero() && !listenedAt.After(since) {
+				continue
+			}
+			all = append(all, Listen{
+				ProfileID:  profileID,
+				Source:     SourceLastFM,
+				MBID:       t.Artist.MBID,
+				ArtistName: t.Artist.Name,
+				ListenedAt: listenedAt,
+			})
+			pageHadNew = true
+		}
+
+		// Stop early if this page had nothing newer than since (saves unnecessary requests).
+		if !pageHadNew && page > 1 {
+			break
+		}
+
+		totalPages, _ := strconv.Atoi(parsed.RecentTracks.Attr.TotalPages)
+		if page >= totalPages {
+			break
+		}
+	}
+	return all, nil
+}
+
+// ---- ListenBrainz listen history --------------------------------------------
+
+type lbListenPayload struct {
+	Listens []struct {
+		ListenedAt    int64 `json:"listened_at"` // Unix timestamp
+		TrackMetadata struct {
+			ArtistName      string `json:"artist_name"`
+			AdditionalInfo struct {
+				ArtistMBIDs []string `json:"artist_mbids"`
+			} `json:"additional_info"`
+		} `json:"track_metadata"`
+	} `json:"listens"`
+	Count int `json:"count"`
+}
+
+type lbListensResponse struct {
+	Payload lbListenPayload `json:"payload"`
+}
+
+// FetchListenBrainzListens fetches recent listens from ListenBrainz.
+// since: only fetch events newer than this timestamp (Unix epoch if zero → fetch recent 1000).
+func FetchListenBrainzListens(store *Store, profileID int64, username string, since time.Time, maxPages int) ([]Listen, error) {
+	if maxPages <= 0 {
+		maxPages = 5
+	}
+
+	var all []Listen
+	maxTs := int64(0) // pagination cursor: max_ts param = oldest ts seen so far
+
+	for page := 1; page <= maxPages; page++ {
+		endpoint := fmt.Sprintf(
+			"https://api.listenbrainz.org/1/user/%s/listens?count=1000",
+			url.PathEscape(username),
+		)
+		if maxTs > 0 {
+			endpoint += fmt.Sprintf("&max_ts=%d", maxTs)
+		}
+
+		logEntry := FetchLog{
+			ProfileID: profileID,
+			Source:    SourceListenBrainz,
+			URL:       endpoint,
+			FetchedAt: time.Now(),
+		}
+
+		resp, err := httpClient().Get(endpoint)
+		if err != nil {
+			logEntry.Error = err.Error()
+			_ = store.LogFetch(logEntry)
+			return all, fmt.Errorf("listenbrainz listens fetch: %w", err)
+		}
+		defer resp.Body.Close()
+		logEntry.Status = resp.StatusCode
+
+		body, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+		if err != nil {
+			logEntry.Error = err.Error()
+			_ = store.LogFetch(logEntry)
+			return all, err
+		}
+		_ = store.LogFetch(logEntry)
+
+		if resp.StatusCode != http.StatusOK {
+			return all, fmt.Errorf("listenbrainz listens HTTP %d: %s", resp.StatusCode, body)
+		}
+
+		var parsed lbListensResponse
+		if err := json.Unmarshal(body, &parsed); err != nil {
+			return all, fmt.Errorf("listenbrainz listens parse: %w", err)
+		}
+
+		if parsed.Payload.Count == 0 {
+			break
+		}
+
+		reachedSince := false
+		for _, l := range parsed.Payload.Listens {
+			listenedAt := time.Unix(l.ListenedAt, 0).UTC()
+			if !since.IsZero() && !listenedAt.After(since) {
+				reachedSince = true
+				continue
+			}
+			mbid := ""
+			if len(l.TrackMetadata.AdditionalInfo.ArtistMBIDs) > 0 {
+				mbid = l.TrackMetadata.AdditionalInfo.ArtistMBIDs[0]
+			}
+			all = append(all, Listen{
+				ProfileID:  profileID,
+				Source:     SourceListenBrainz,
+				MBID:       mbid,
+				ArtistName: l.TrackMetadata.ArtistName,
+				ListenedAt: listenedAt,
+			})
+			if maxTs == 0 || l.ListenedAt < maxTs {
+				maxTs = l.ListenedAt
+			}
+		}
+		if reachedSince {
+			break
+		}
+	}
+	return all, nil
+}
+
+// ---- Navidrome scrobble history ---------------------------------------------
+// Uses getNowPlaying + getAlbumList2?type=newest as a proxy.
+// OpenSubsonic does not expose a scrobble history endpoint in the base spec.
+// We fall back to the top-50 aggregated approach for history,
+// and use getScrobble (Subsonic) only if the server advertises it.
+
+// FetchNavidromeListens attempts to get individual listen events from Navidrome.
+// Since Navidrome does not expose raw scrobble history via OpenSubsonic,
+// we synthesise listen events from the frequent-albums list, one event per
+// album with the album's last-played timestamp (if the server provides it).
+// This gives approximate timestamps, not individual scrobbles.
+func FetchNavidromeListens(store *Store, profileID int64, cfg *ServerConfig) ([]Listen, error) {
+	if cfg.NDBaseURL == "" || cfg.NDUsername == "" {
+		return nil, fmt.Errorf("navidrome not configured")
+	}
+
+	auth := subsonicAuth(cfg.NDUsername, cfg.NDPassword)
+	endpoint := fmt.Sprintf(
+		"%s/rest/getAlbumList2.view?%s&type=frequent&size=500",
+		strings.TrimRight(cfg.NDBaseURL, "/"), auth,
+	)
+
+	logEntry := FetchLog{
+		ProfileID: profileID,
+		Source:    SourceNavidrome,
+		URL:       redactURL(endpoint),
+		FetchedAt: time.Now(),
+	}
+
+	resp, err := httpClient().Get(endpoint)
+	if err != nil {
+		logEntry.Error = err.Error()
+		_ = store.LogFetch(logEntry)
+		return nil, fmt.Errorf("navidrome listens fetch: %w", err)
+	}
+	defer resp.Body.Close()
+	logEntry.Status = resp.StatusCode
+	_ = store.LogFetch(logEntry)
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("navidrome listens HTTP %d", resp.StatusCode)
+	}
+
+	// Extended album struct that includes played timestamp.
+	type ndAlbumExt struct {
+		ID       string `json:"id"`
+		Artist   string `json:"artist"`
+		ArtistID string `json:"artistId"`
+		Played   string `json:"played"` // ISO 8601 or empty
+	}
+	var parsed struct {
+		SubsonicResponse struct {
+			AlbumList2 struct {
+				Album []ndAlbumExt `json:"album"`
+			} `json:"albumList2"`
+		} `json:"subsonic-response"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(&parsed); err != nil {
+		return nil, fmt.Errorf("navidrome listens parse: %w", err)
+	}
+
+	// Fetch MBIDs in background (re-use existing helper, errors ignored).
+	mbids := make(map[string]string)
+	for _, alb := range parsed.SubsonicResponse.AlbumList2.Album {
+		if alb.ArtistID != "" && mbids[alb.ArtistID] == "" {
+			mbids[alb.ArtistID] = fetchNavidromeMBID(store, profileID, cfg, auth, alb.ArtistID)
+		}
+	}
+
+	var listens []Listen
+	seen := make(map[string]bool)
+	for _, alb := range parsed.SubsonicResponse.AlbumList2.Album {
+		if seen[alb.ArtistID] {
+			continue
+		}
+		seen[alb.ArtistID] = true
+
+		listenedAt := time.Now() // fallback: now
+		if alb.Played != "" {
+			if t, err := time.Parse(time.RFC3339, alb.Played); err == nil {
+				listenedAt = t.UTC()
+			}
+		}
+		listens = append(listens, Listen{
+			ProfileID:  profileID,
+			Source:     SourceNavidrome,
+			MBID:       mbids[alb.ArtistID],
+			ArtistName: alb.Artist,
+			ListenedAt: listenedAt,
+		})
+	}
+	return listens, nil
+}
+
 // ---- Last.fm -----------------------------------------------------------------
 
 type lastFMArtist struct {

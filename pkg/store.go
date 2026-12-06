@@ -161,6 +161,36 @@ func (s *Store) migrate() error {
 		return err
 	}
 
+	// ── Synchrony tables — separate Exec calls (modernc sqlite: no multi-stmt) ──
+	for _, ddl := range []string{
+		`CREATE TABLE IF NOT EXISTS listens (
+			id          INTEGER PRIMARY KEY AUTOINCREMENT,
+			profile_id  INTEGER NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+			source      TEXT NOT NULL,
+			mbid        TEXT NOT NULL DEFAULT '',
+			artist_name TEXT NOT NULL,
+			listened_at DATETIME NOT NULL,
+			imported_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_listens_profile ON listens(profile_id)`,
+		`CREATE INDEX IF NOT EXISTS idx_listens_time    ON listens(profile_id, listened_at)`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS idx_listens_dedup
+			ON listens(profile_id, source, mbid, listened_at)`,
+		`CREATE TABLE IF NOT EXISTS listen_keys (
+			profile_id  INTEGER NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+			key         TEXT NOT NULL,
+			bucket_day  TEXT NOT NULL,
+			mbid        TEXT NOT NULL DEFAULT '',
+			PRIMARY KEY (profile_id, key)
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_lk_profile ON listen_keys(profile_id)`,
+		`CREATE INDEX IF NOT EXISTS idx_lk_key     ON listen_keys(key)`,
+	} {
+		if _, err := s.db.Exec(ddl); err != nil {
+			return fmt.Errorf("migrate synchrony tables: %w", err)
+		}
+	}
+
 	// ── Incremental migrations ────────────────────────────────────────────────
 	// ALTER TABLE is idempotent via error-ignore: SQLite returns an error if the
 	// column already exists, which we swallow. This keeps the schema up-to-date
@@ -170,6 +200,12 @@ func (s *Store) migrate() error {
 		`ALTER TABLE profiles ADD COLUMN token_hash TEXT NOT NULL DEFAULT ''`,
 		// v3: federation opt-in per profile
 		`ALTER TABLE profiles ADD COLUMN priv_fed_visibility TEXT NOT NULL DEFAULT 'private'`,
+		// v4: synchrony granularity setting
+		`ALTER TABLE profiles ADD COLUMN priv_sync_granularity TEXT NOT NULL DEFAULT 'day'`,
+		// v5: synchrony scores on matches table
+		`ALTER TABLE matches ADD COLUMN sync_score REAL NOT NULL DEFAULT 0`,
+		`ALTER TABLE matches ADD COLUMN jaccard_score REAL NOT NULL DEFAULT 0`,
+		`ALTER TABLE matches ADD COLUMN scoring_method TEXT NOT NULL DEFAULT 'jaccard'`,
 	}
 	for _, m := range migrations {
 		_, _ = s.db.Exec(m) // ignore "duplicate column" errors
@@ -201,6 +237,7 @@ const profileCols = `
 	priv_show_lastfm_taste, priv_show_lb_taste, priv_show_jf_taste,
 	priv_show_nd_taste, priv_show_manual_taste,
 	priv_show_play_counts, priv_allow_leaderboard, priv_fed_visibility,
+	priv_sync_granularity,
 	created_at, updated_at`
 
 func scanProfile(row interface {
@@ -215,6 +252,7 @@ func scanProfile(row interface {
 		&p.Privacy.ShowLastFMTaste, &p.Privacy.ShowLBTaste, &p.Privacy.ShowJFTaste,
 		&p.Privacy.ShowNDTaste, &p.Privacy.ShowManualTaste,
 		&p.Privacy.ShowPlayCounts, &leaderboard, &p.Privacy.FedVisibility,
+		&p.Privacy.SyncGranularity,
 		&p.CreatedAt, &p.UpdatedAt,
 	)
 	if err != nil {
@@ -264,6 +302,7 @@ func (s *Store) UpdateProfile(p *Profile) error {
 			priv_show_lastfm_taste=?, priv_show_lb_taste=?, priv_show_jf_taste=?,
 			priv_show_nd_taste=?, priv_show_manual_taste=?,
 			priv_show_play_counts=?, priv_allow_leaderboard=?, priv_fed_visibility=?,
+			priv_sync_granularity=?,
 			updated_at=CURRENT_TIMESTAMP
 		WHERE id=?`,
 		p.Handle, p.DisplayName, p.Bio, p.Location, p.AvatarColor,
@@ -272,6 +311,7 @@ func (s *Store) UpdateProfile(p *Profile) error {
 		p.Privacy.ShowLastFMTaste, p.Privacy.ShowLBTaste, p.Privacy.ShowJFTaste,
 		p.Privacy.ShowNDTaste, p.Privacy.ShowManualTaste,
 		p.Privacy.ShowPlayCounts, leaderboard, p.Privacy.FedVisibility,
+		p.Privacy.SyncGranularity,
 		p.ID,
 	)
 	return err
@@ -402,14 +442,17 @@ func (s *Store) UpsertMatch(m *Match, shared []Artist) error {
 
 	var id int64
 	err = tx.QueryRow(`
-		INSERT INTO matches (profile_a, profile_b, score, shared_count, computed_at)
-		VALUES (?,?,?,?,?)
+		INSERT INTO matches (profile_a, profile_b, score, sync_score, jaccard_score, scoring_method, shared_count, computed_at)
+		VALUES (?,?,?,?,?,?,?,?)
 		ON CONFLICT(profile_a, profile_b) DO UPDATE SET
 			score=excluded.score,
+			sync_score=excluded.sync_score,
+			jaccard_score=excluded.jaccard_score,
+			scoring_method=excluded.scoring_method,
 			shared_count=excluded.shared_count,
 			computed_at=excluded.computed_at
 		RETURNING id`,
-		m.ProfileA, m.ProfileB, m.Score, m.SharedCount, time.Now(),
+		m.ProfileA, m.ProfileB, m.Score, m.SyncScore, m.JaccardScore, m.ScoringMethod, m.SharedCount, time.Now(),
 	).Scan(&id)
 	if err != nil {
 		return err
@@ -433,7 +476,8 @@ func (s *Store) MatchesFor(profileID int64) ([]Match, error) {
 	rows, err := s.db.Query(`
 		SELECT m.id, m.profile_a, m.profile_b,
 		       pa.handle, pb.handle,
-		       m.score, m.shared_count, m.computed_at
+		       m.score, m.sync_score, m.jaccard_score, m.scoring_method,
+		       m.shared_count, m.computed_at
 		FROM matches m
 		JOIN profiles pa ON pa.id = m.profile_a
 		JOIN profiles pb ON pb.id = m.profile_b
@@ -448,7 +492,8 @@ func (s *Store) MatchesFor(profileID int64) ([]Match, error) {
 	for rows.Next() {
 		var m Match
 		if err := rows.Scan(&m.ID, &m.ProfileA, &m.ProfileB,
-			&m.HandleA, &m.HandleB, &m.Score, &m.SharedCount, &m.ComputedAt); err != nil {
+			&m.HandleA, &m.HandleB, &m.Score, &m.SyncScore, &m.JaccardScore, &m.ScoringMethod,
+			&m.SharedCount, &m.ComputedAt); err != nil {
 			return nil, err
 		}
 		artists, err := s.sharedArtistsFor(m.ID)
@@ -465,7 +510,8 @@ func (s *Store) AllMatches() ([]Match, error) {
 	rows, err := s.db.Query(`
 		SELECT m.id, m.profile_a, m.profile_b,
 		       pa.handle, pb.handle,
-		       m.score, m.shared_count, m.computed_at
+		       m.score, m.sync_score, m.jaccard_score, m.scoring_method,
+		       m.shared_count, m.computed_at
 		FROM matches m
 		JOIN profiles pa ON pa.id = m.profile_a
 		JOIN profiles pb ON pb.id = m.profile_b
@@ -479,7 +525,8 @@ func (s *Store) AllMatches() ([]Match, error) {
 	for rows.Next() {
 		var m Match
 		if err := rows.Scan(&m.ID, &m.ProfileA, &m.ProfileB,
-			&m.HandleA, &m.HandleB, &m.Score, &m.SharedCount, &m.ComputedAt); err != nil {
+			&m.HandleA, &m.HandleB, &m.Score, &m.SyncScore, &m.JaccardScore, &m.ScoringMethod,
+			&m.SharedCount, &m.ComputedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, m)
@@ -744,6 +791,223 @@ func (s *Store) FetchLogsFor(profileID int64, limit int) ([]FetchLog, error) {
 			return nil, err
 		}
 		out = append(out, l)
+	}
+	return out, rows.Err()
+}
+
+// ArtistNameForMBID returns the most-recently-seen artist name for a given MBID
+// from the listens table of a specific profile. Returns empty string if not found.
+func (s *Store) ArtistNameForMBID(profileID int64, mbid string) string {
+	var name string
+	_ = s.db.QueryRow(
+		`SELECT artist_name FROM listens WHERE mbid=? AND profile_id=? ORDER BY listened_at DESC LIMIT 1`,
+		mbid, profileID,
+	).Scan(&name)
+	return name
+}
+
+// ── Listens ───────────────────────────────────────────────────────────────────
+
+// BulkInsertListens inserts multiple listen events, ignoring duplicates.
+// Duplicate detection uses the unique index on (profile_id, source, mbid, listened_at).
+func (s *Store) BulkInsertListens(listens []Listen) (int, error) {
+	if len(listens) == 0 {
+		return 0, nil
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback() //nolint:errcheck
+
+	stmt, err := tx.Prepare(`
+		INSERT OR IGNORE INTO listens (profile_id, source, mbid, artist_name, listened_at)
+		VALUES (?,?,?,?,?)`)
+	if err != nil {
+		return 0, err
+	}
+	defer stmt.Close()
+
+	inserted := 0
+	for _, l := range listens {
+		res, err := stmt.Exec(l.ProfileID, l.Source, l.MBID, l.ArtistName, l.ListenedAt)
+		if err != nil {
+			return inserted, err
+		}
+		n, _ := res.RowsAffected()
+		inserted += int(n)
+	}
+	return inserted, tx.Commit()
+}
+
+// ListenCountFor returns the number of stored listen events for a profile.
+func (s *Store) ListenCountFor(profileID int64) (int, error) {
+	var n int
+	err := s.db.QueryRow(`SELECT COUNT(*) FROM listens WHERE profile_id=?`, profileID).Scan(&n)
+	return n, err
+}
+
+// LatestListenAt returns the timestamp of the most-recent stored listen for
+// a profile+source combination. Returns zero time if none exist.
+// Used by incremental fetchers to only retrieve new events.
+func (s *Store) LatestListenAt(profileID int64, source Source) (time.Time, error) {
+	var t time.Time
+	err := s.db.QueryRow(`
+		SELECT COALESCE(MAX(listened_at), '1970-01-01T00:00:00Z')
+		FROM listens WHERE profile_id=? AND source=?`, profileID, source).Scan(&t)
+	return t, err
+}
+
+// ── Listen keys ───────────────────────────────────────────────────────────────
+
+// RebuildListenKeys derives and stores the key index for a profile.
+// Existing keys for the profile are replaced atomically.
+// granularity controls the bucket size; BucketNone is a no-op.
+func (s *Store) RebuildListenKeys(profileID int64, granularity BucketGranularity) (int, error) {
+	if granularity == BucketNone {
+		return 0, nil
+	}
+
+	// Pull distinct (mbid, listened_at) pairs — no name needed for key derivation.
+	rows, err := s.db.Query(`
+		SELECT DISTINCT mbid, listened_at FROM listens
+		WHERE profile_id=? AND mbid != ''
+		ORDER BY listened_at`, profileID)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+
+	type rawEvent struct {
+		mbid       string
+		listenedAt time.Time
+	}
+	var events []rawEvent
+	for rows.Next() {
+		var e rawEvent
+		if err := rows.Scan(&e.mbid, &e.listenedAt); err != nil {
+			return 0, err
+		}
+		events = append(events, e)
+	}
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+
+	// Derive keys.
+	type keyRow struct {
+		key    string
+		bucket string
+		mbid   string
+	}
+	seen := make(map[string]bool)
+	var keys []keyRow
+	for _, e := range events {
+		var bucket string
+		switch granularity {
+		case BucketHour:
+			bucket = e.listenedAt.UTC().Format("2006-01-02T15")
+		default: // BucketDay
+			bucket = e.listenedAt.UTC().Format("2006-01-02")
+		}
+		raw := e.mbid + ":" + bucket
+		k := listenKey(raw)
+		if seen[k] {
+			continue
+		}
+		seen[k] = true
+		keys = append(keys, keyRow{key: k, bucket: bucket, mbid: e.mbid})
+	}
+
+	// Replace atomically.
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback() //nolint:errcheck
+
+	if _, err := tx.Exec(`DELETE FROM listen_keys WHERE profile_id=?`, profileID); err != nil {
+		return 0, err
+	}
+
+	stmt, err := tx.Prepare(`
+		INSERT INTO listen_keys (profile_id, key, bucket_day, mbid)
+		VALUES (?,?,?,?)`)
+	if err != nil {
+		return 0, err
+	}
+	defer stmt.Close()
+
+	for _, k := range keys {
+		if _, err := stmt.Exec(profileID, k.key, k.bucket, k.mbid); err != nil {
+			return 0, err
+		}
+	}
+	return len(keys), tx.Commit()
+}
+
+// ListenKeysFor returns all listen keys for a profile (for federation export).
+func (s *Store) ListenKeysFor(profileID int64) ([]ListenKey, error) {
+	rows, err := s.db.Query(`
+		SELECT profile_id, key, bucket_day, mbid
+		FROM listen_keys WHERE profile_id=?
+		ORDER BY bucket_day`, profileID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ListenKey
+	for rows.Next() {
+		var k ListenKey
+		if err := rows.Scan(&k.ProfileID, &k.Key, &k.BucketDay, &k.MBID); err != nil {
+			return nil, err
+		}
+		out = append(out, k)
+	}
+	return out, rows.Err()
+}
+
+// ProfilesWithListenKey returns all local profile IDs that have a given key.
+// Used during match scoring to find who shared a time bucket.
+func (s *Store) ProfilesWithListenKey(key string) ([]int64, error) {
+	rows, err := s.db.Query(`
+		SELECT profile_id FROM listen_keys WHERE key=?`, key)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
+// SharedListenKeys returns the set of keys shared between two profiles,
+// along with the MBID for each (for display in match cards).
+func (s *Store) SharedListenKeys(profileA, profileB int64) ([]ListenKey, error) {
+	rows, err := s.db.Query(`
+		SELECT a.key, a.bucket_day, a.mbid
+		FROM listen_keys a
+		JOIN listen_keys b ON b.key = a.key AND b.profile_id = ?
+		WHERE a.profile_id = ?
+		ORDER BY a.bucket_day DESC`, profileB, profileA)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ListenKey
+	for rows.Next() {
+		var k ListenKey
+		k.ProfileID = profileA
+		if err := rows.Scan(&k.Key, &k.BucketDay, &k.MBID); err != nil {
+			return nil, err
+		}
+		out = append(out, k)
 	}
 	return out, rows.Err()
 }

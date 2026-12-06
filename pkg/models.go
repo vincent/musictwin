@@ -88,6 +88,10 @@ type PrivacySettings struct {
 	// FedPublic: taste vector is shared with the federated network.
 	// FedPrivate: profile is local only, never sent to peers.
 	FedVisibility FedVisibility `json:"fed_visibility"`
+
+	// SyncGranularity controls the time bucket for synchrony matching.
+	// Day buckets are safe to federate; hour buckets are local-only.
+	SyncGranularity BucketGranularity `json:"sync_granularity"`
 }
 
 // DefaultPrivacy returns a sensible out-of-the-box privacy configuration:
@@ -106,7 +110,40 @@ func DefaultPrivacy() PrivacySettings {
 		ShowPlayCounts:    VisMatchesOnly,
 		AllowLeaderboard:  true,
 		FedVisibility:     FedPrivate, // opt-in: not federated until user explicitly enables
+		SyncGranularity:   BucketDay,  // day bucket is the privacy-safe default
 	}
+}
+
+// BucketGranularity controls the time window used for synchrony key derivation.
+// Finer granularity = stronger signal, more privacy exposure.
+type BucketGranularity string
+
+const (
+	BucketDay  BucketGranularity = "day"  // SHA256(mbid:YYYY-MM-DD)   — default, safe to federate
+	BucketHour BucketGranularity = "hour" // SHA256(mbid:YYYY-MM-DDTHH) — local scoring only
+	BucketNone BucketGranularity = "none" // opt-out of synchrony matching
+)
+
+// Listen is one individual scrobble / play event.
+// Stored locally at full timestamp resolution; only the day bucket is federated.
+type Listen struct {
+	ID         int64     `json:"id"`
+	ProfileID  int64     `json:"profile_id"`
+	Source     Source    `json:"source"`
+	MBID       string    `json:"mbid"`        // artist MBID; empty if unknown
+	ArtistName string    `json:"artist_name"` // denormalised for display
+	ListenedAt time.Time `json:"listened_at"` // full UTC timestamp
+	ImportedAt time.Time `json:"imported_at"` // when we stored it
+}
+
+// ListenKey is the derived index entry for federation.
+// key = hex(SHA256(mbid + ":" + bucket_value))
+// bucket_day = "2026-12-06" for day granularity; "2026-12-06T14" for hour.
+type ListenKey struct {
+	ProfileID int64  `json:"profile_id"`
+	Key       string `json:"key"`        // 64-char hex SHA256
+	BucketDay string `json:"bucket_day"` // human-readable bucket for expiry/debug
+	MBID      string `json:"mbid"`       // kept for local scoring (not federated)
 }
 
 // TasteEntry is one artist in a profile's taste vector.
@@ -126,8 +163,11 @@ type Match struct {
 	ProfileB      int64     `json:"profile_b"`
 	HandleA       string    `json:"handle_a"`
 	HandleB       string    `json:"handle_b"`
-	Score         float64   `json:"score"`        // Jaccard [0,1]
-	SharedCount   int       `json:"shared_count"` // artists in common
+	Score         float64   `json:"score"`         // primary score [0,1]: synchrony if available, Jaccard fallback
+	SyncScore     float64   `json:"sync_score"`    // synchrony score (0 if no listen events)
+	JaccardScore  float64   `json:"jaccard_score"` // top-artist overlap score
+	SharedCount   int       `json:"shared_count"`  // shared day-buckets (sync) or artists (jaccard)
+	ScoringMethod string    `json:"scoring_method"` // "sync" | "jaccard" | "combined"
 	ComputedAt    time.Time `json:"computed_at"`
 	SharedArtists []Artist  `json:"shared_artists,omitempty"`
 }
