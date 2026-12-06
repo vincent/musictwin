@@ -216,7 +216,7 @@ func FetchJellyfin(store *Store, profileID int64, cfg *ServerConfig, userID stri
 		url.QueryEscape(userID),
 	)
 
-	// Log the URL without the API key; key goes in header only.
+	// Log the URL without the API key; key goes in Authorization header only.
 	logEntry := FetchLog{
 		ProfileID: profileID,
 		Source:    SourceJellyfin,
@@ -229,7 +229,7 @@ func FetchJellyfin(store *Store, profileID int64, cfg *ServerConfig, userID stri
 	if err != nil {
 		return nil, fmt.Errorf("jellyfin request: %w", err)
 	}
-	req.Header.Set("X-Emby-Authorization",
+	req.Header.Set("Authorization",
 		fmt.Sprintf(`MediaBrowser Token="%s"`, cfg.JFAPIKey))
 	req.Header.Set("Accept", "application/json")
 
