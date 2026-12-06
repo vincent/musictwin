@@ -157,7 +157,24 @@ func (s *Store) migrate() error {
 		);
 		CREATE INDEX IF NOT EXISTS idx_rtk_profile ON remote_taste_keys(remote_profile_id);
 	`)
-	return err
+	if err != nil {
+		return err
+	}
+
+	// ── Incremental migrations ────────────────────────────────────────────────
+	// ALTER TABLE is idempotent via error-ignore: SQLite returns an error if the
+	// column already exists, which we swallow. This keeps the schema up-to-date
+	// on existing databases without requiring a version table.
+	migrations := []string{
+		// v2: claim token auth
+		`ALTER TABLE profiles ADD COLUMN token_hash TEXT NOT NULL DEFAULT ''`,
+		// v3: federation opt-in per profile
+		`ALTER TABLE profiles ADD COLUMN priv_fed_visibility TEXT NOT NULL DEFAULT 'private'`,
+	}
+	for _, m := range migrations {
+		_, _ = s.db.Exec(m) // ignore "duplicate column" errors
+	}
+	return nil
 }
 
 // ── Profiles ──────────────────────────────────────────────────────────────────
