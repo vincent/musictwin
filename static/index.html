@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>MusicTwin</title>
 <style>
 /* ── Reset & tokens ───────────────────────────────────────────────────────── */
@@ -27,11 +27,11 @@ html, body { height: 100%; background: var(--bg); color: var(--text); font-famil
 
 /* ── Layout ───────────────────────────────────────────────────────────────── */
 #app { display: flex; flex-direction: column; min-height: 100%; }
-header { background: var(--bg2); border-bottom: 1px solid var(--border); padding: .75rem 1.5rem; display: flex; align-items: center; gap: 1rem; }
-header h1 { font-size: 1.1rem; font-weight: 700; letter-spacing: .03em; color: var(--accent2); flex: 1; }
+header { background: var(--bg2); border-bottom: 1px solid var(--border); padding: .65rem 1rem; display: flex; align-items: center; gap: .75rem; flex-wrap: nowrap; min-height: 52px; }
+header h1 { font-size: 1rem; font-weight: 700; letter-spacing: .03em; color: var(--accent2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex-shrink: 1; min-width: 0; }
 header h1 span { color: var(--muted); font-weight: 400; }
-nav { display: flex; gap: .25rem; }
-nav button { background: none; border: none; color: var(--muted); padding: .4rem .8rem; border-radius: 6px; cursor: pointer; font-size: .9rem; transition: .15s; }
+nav { display: flex; gap: .2rem; flex-shrink: 0; }
+nav button { background: none; border: none; color: var(--muted); padding: .4rem .65rem; border-radius: 6px; cursor: pointer; font-size: .85rem; transition: .15s; white-space: nowrap; }
 nav button:hover, nav button.active { background: var(--bg3); color: var(--text); }
 nav button:focus-visible { outline: 2px solid var(--accent2); outline-offset: 2px; }
 main { flex: 1; padding: 1.5rem; max-width: 900px; margin: 0 auto; width: 100%; }
@@ -166,6 +166,114 @@ textarea { resize: vertical; min-height: 80px; }
 /* ── Sync nudge ───────────────────────────────────────────────────────────── */
 .sync-nudge { background: rgba(52,211,153,.07); border: 1px solid rgba(52,211,153,.2); border-radius: 8px; padding: .75rem 1rem; display: flex; align-items: center; gap: .75rem; margin-bottom: 1rem; }
 .sync-nudge p { font-size: .85rem; color: var(--green); flex: 1; }
+
+/* Sticky save bar hidden on desktop — shown only inside the mobile media query above */
+.sticky-save-bar { display: none; }
+/* On mobile it becomes visible via the @media block above */
+
+/* ── Mobile responsive ───────────────────────────────────────────────────────
+   Breakpoint: 600px — where two-column form rows become unusably narrow.
+   Strategy: single-column everything, stack privacy rows, sticky save bar.
+   ─────────────────────────────────────────────────────────────────────────── */
+@media (max-width: 600px) {
+  /* Tighter page chrome */
+  main { padding: 1rem .75rem; }
+  .card { padding: 1rem; }
+
+  /* Inputs: 16px prevents iOS auto-zoom on focus */
+  input[type=text], input[type=url], input[type=password], textarea, select {
+    font-size: 16px;
+  }
+
+  /* All multi-column form grids collapse to one column */
+  .form-row,
+  .form-row.triple { grid-template-columns: 1fr; }
+
+  /* Avatar + colour swatch section: stack vertically */
+  .card > div[style*="display:flex"][style*="gap:1.5rem"] {
+    flex-direction: column;
+  }
+
+  /* Section header: Back + Title + actions — allow wrapping so buttons don't overflow */
+  .section-header {
+    flex-wrap: wrap;
+    gap: .5rem;
+  }
+  .section-header h2 { font-size: 1rem; }
+  .section-header > div { display: flex; gap: .4rem; flex-wrap: wrap; }
+
+  /* Privacy rows: stack label above pills instead of side-by-side */
+  .privacy-row {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: .4rem;
+  }
+  .privacy-label { font-size: .85rem; }
+  .privacy-label small { display: none; } /* hint shown as label text — small redundant on mobile */
+  .vis-group { flex-wrap: wrap; }
+
+  /* Match grid: single column on narrow screens */
+  .match-grid { grid-template-columns: 1fr; }
+
+  /* Fetch log table: hide Source and Error columns; keep Time, Status, URL */
+  .log-table th:nth-child(2),
+  .log-table td:nth-child(2),
+  .log-table th:nth-child(5),
+  .log-table td:nth-child(5) { display: none; }
+
+  /* Modals: full-width, anchored to bottom of screen for thumb reach */
+  .modal-backdrop {
+    align-items: flex-end;
+    padding: 0;
+  }
+  .modal {
+    border-bottom-left-radius: 0;
+    border-bottom-right-radius: 0;
+    border-left: none;
+    border-right: none;
+    border-bottom: none;
+    max-width: 100%;
+    width: 100%;
+    padding-bottom: max(1.5rem, env(safe-area-inset-bottom));
+  }
+
+  /* Sticky save bar: always reachable without scrolling to end of long form */
+  .sticky-save-bar {
+    position: fixed;
+    bottom: 0;
+    left: 0; right: 0;
+    background: var(--bg2);
+    border-top: 1px solid var(--border);
+    padding: .75rem 1rem;
+    padding-bottom: max(.75rem, env(safe-area-inset-bottom));
+    display: flex;
+    gap: .5rem;
+    z-index: 50;
+  }
+  .sticky-save-bar .btn { flex: 1; justify-content: center; }
+  /* Pad the bottom of main so sticky bar doesn't cover last content */
+  main { padding-bottom: 5rem; }
+  /* Info box: tighter on mobile */
+  .info-box { font-size: .8rem; padding: .6rem .75rem; }
+
+  /* In-form action buttons hidden on mobile — sticky bar replaces them */
+  #btn-save, #btn-sync { display: none; }
+
+  /* Sticky bar visible on mobile */
+  .sticky-save-bar { display: flex; }
+
+  /* Discover tip can be more concise — show 2 lines max */
+  #discover-tip span { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+}
+
+/* Safe-area insets for notch/home-indicator phones */
+header { padding-left: max(1rem, env(safe-area-inset-left)); padding-right: max(1rem, env(safe-area-inset-right)); }
+main   { padding-left: max(.75rem, env(safe-area-inset-left)); padding-right: max(.75rem, env(safe-area-inset-right)); }
+@media (min-width: 601px) {
+  main { padding-left: 1.5rem; padding-right: 1.5rem; }
+  header { padding-left: 1.5rem; padding-right: 1.5rem; }
+}
+
 </style>
 </head>
 <body>
@@ -923,6 +1031,13 @@ function renderProfileEditor() {
     <button class="btn btn-primary" id="btn-save">💾 Create profile</button>
   </div>` : ''}
 
+  <!-- Sticky save bar (mobile) — fixed to bottom; invisible on desktop via CSS -->
+  ${owned ? `
+  <div class="sticky-save-bar" id="sticky-save-bar" aria-label="Save actions">
+    ${!isNew ? `<button class="btn btn-ghost" id="sticky-btn-sync">🔄 Sync</button>` : ''}
+    <button class="btn btn-primary" id="sticky-btn-save">${isNew ? '💾 Create' : '💾 Save'}</button>
+  </div>` : ''}
+
   <!-- Fetch log -->
   ${!isNew ? `
   <div class="card">
@@ -1065,6 +1180,12 @@ function bindProfileEditor() {
   });
 
   if (!owned) return;
+
+  // Sticky bar delegates to main buttons — single handler for both surfaces
+  document.getElementById('sticky-btn-save')?.addEventListener('click', () =>
+    document.getElementById('btn-save')?.click());
+  document.getElementById('sticky-btn-sync')?.addEventListener('click', () =>
+    document.getElementById('btn-sync')?.click());
 
   const saveBtn = document.getElementById('btn-save');
   if (saveBtn) {
